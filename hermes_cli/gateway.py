@@ -4918,7 +4918,12 @@ def _cmd_restart(args):
     # the right one-liner; running the generic named-profile guard first made that branch
     # unreachable for `-p X gateway restart --all` (it printed a bare `gateway restart` instead).
     if not restart_all:
-        _guard_named_profile_under_multiplexer(force=force)
+        # A named profile can itself own the host multiplexer. The generic
+        # new-gateway guard mistakes that owner for a satellite and refuses
+        # its restart; only the verified owner may proceed to graceful restart.
+        owner = host_multiplexer_serving()
+        if owner is None or not _host_multiplexer_is_ours(owner):
+            _guard_named_profile_under_multiplexer(force=force)
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):

@@ -523,18 +523,36 @@ def _own_profile_selector(profile: Optional[str]) -> Optional[str]:
 
 
 def _gateway_subcommand(profile: Optional[str], verb: str) -> List[str]:
-    """``hermes [-p X] gateway <verb>`` argv for a dashboard lifecycle action. A profile served by the
-    live default multiplexer has no gateway of its own: ``restart`` targets the multiplexer (the process
-    that actually serves X — a ``-p X gateway restart`` child only exits 78 into the action log while the
-    UI reports "restarted"); ``start``/``stop`` are refused by the caller (``multiplexed_profile_refusal``).
-    The multiplexer is addressed as ``-p default`` explicitly: a bare ``gateway restart`` spawned from a
-    pooled ``--profile X serve`` would inherit X's ``HERMES_HOME`` and hit the same exit-78 refusal."""
-    from hermes_cli.web_server_profiles import _profile_cli_args
+    """Route restart to the verified host owner's home, not a served profile's.
+
+    Keep the legacy default-multiplexer fallback for gateways without a host
+    rendezvous record. Start/stop retain their profile lifecycle semantics.
+    """
+    from gateway.host_attach import host_gateway_serving
+    from hermes_cli.web_server_profiles import _profile_cli_args, _resolve_profile_dir
     profile = _own_profile_selector(profile)
     args = _profile_cli_args(profile)
-    if profile and verb == "restart" and multiplexed_profile_refusal(profile, verb) is not None:
-        # Always explicit, even from the default home: a bare child re-reads the sticky active_profile.
-        args = ["-p", "default"]
+    if verb == "restart":
+        # Validate before probing: a name must resolve inside this installation.
+        from hermes_constants import get_process_hermes_home, profile_name_for_home
+        selected_home = (
+            _resolve_profile_dir(profile)
+            if profile and profile.lower() != "current"
+            else get_process_hermes_home()
+        )
+        selected = profile_name_for_home(selected_home)
+        owner = host_gateway_serving(selected) if selected else None
+        if owner is not None:
+            # A host rendezvous is OS-user-wide; never reinterpret an owner in
+            # another installation as a same-named profile in this one.
+            if _resolve_profile_dir(owner.profile_label).resolve() != owner.home.resolve():
+                raise RuntimeError("The serving gateway belongs to another Hermes installation; restart it from its own dashboard.")
+            args = ["-p", owner.profile_label]
+        elif profile and multiplexed_profile_refusal(profile, verb) is not None:
+            args = ["-p", "default"]
+        elif selected == "default":
+            # A bare child would re-read the sticky active_profile.
+            args = ["-p", "default"]
     return args + ["gateway", verb]
 
 

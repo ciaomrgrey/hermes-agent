@@ -21,6 +21,9 @@ export function SystemActionsProvider({
 }) {
   const [pendingAction, setPendingAction] = useState<SystemAction | null>(null);
   const [activeAction, setActiveAction] = useState<SystemAction | null>(null);
+  // A second attempt of the same verb must start a fresh status poll, even
+  // when the previous attempt's log is still open.
+  const [actionAttempt, setActionAttempt] = useState(0);
   const [actionStatus, setActionStatus] = useState<ActionStatusResponse | null>(
     null,
   );
@@ -71,11 +74,12 @@ export function SystemActionsProvider({
     return () => {
       cancelled = true;
     };
-  }, [activeAction, t.status.actionFinished, t.status.actionFailed]);
+  }, [activeAction, actionAttempt, t.status.actionFinished, t.status.actionFailed]);
 
   const runAction = useCallback(
     async (action: SystemAction) => {
       setPendingAction(action);
+      setActiveAction(null);
       setActionStatus(null);
       try {
         if (action === "restart") {
@@ -100,6 +104,7 @@ export function SystemActionsProvider({
           }
           setActiveAction(action);
         }
+        setActionAttempt((attempt) => attempt + 1);
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         setToast({
