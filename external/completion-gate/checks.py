@@ -93,6 +93,7 @@ def file_hash_check(ref, timeout):
 
 
 CARD_ID = re.compile(r"t_[0-9a-f]{8}")
+CARD_ASSIGNEE_ALIASES = {"john": "generalist", "hermes": "generalist"}
 CARD_STATUSES = {"triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done", "archived"}
 # A dispatcher claim (review|ready -> running, assignee unchanged) may land between the agent's own
 # handoff and this check. Only that one transition is undone, and only while it is the card's
@@ -173,13 +174,17 @@ def card_check(ref, timeout):
                 continue
             status, assignee = (row[0] or "").casefold(), (row[1] or "").casefold()
             if "assignee" in want and assignee != want["assignee"]:
+                expected = want["assignee"]
                 known = db.execute("SELECT 1 FROM tasks WHERE lower(assignee)=? UNION ALL"
                                    " SELECT 1 FROM task_runs WHERE lower(profile)=? LIMIT 1",
-                                   (want["assignee"], want["assignee"])).fetchone()
+                                   (expected, expected)).fetchone()
                 if known is None:
-                    # Prose alias ("Hermes"), not a profile name this board assigns.
-                    return "unverified", "assignee_not_a_board_profile"
-                return "failed", f"card assignee {assignee}, expected {want['assignee']}"
+                    # A literal profile on this board always wins over a prose alias.
+                    expected = CARD_ASSIGNEE_ALIASES.get(expected)
+                    if expected is None:
+                        return "unverified", "assignee_not_a_board_profile"
+                if assignee != expected:
+                    return "failed", f"card assignee {assignee}, expected {expected}"
             if "status" in want and status != want["status"]:
                 # Joint state: the assignee already matched the present row, which a claim never changes.
                 if status != "running" or pre_claim_status(db, ref["id"], row[2], now) != want["status"]:

@@ -44,8 +44,44 @@ def test_card_exists_and_optional_status_assignee(board):
     assert checks.check("card", {"id": "t_0123abcd", "status": "done"}) == ("failed", "card status review, expected done")
     assert checks.check("card", {"id": "t_0123abcd", "assignee": "cody"}) == ("failed", "card assignee gurney, expected cody")
     assert checks.check("card", {"id": "t_ffffffff"}) == ("failed", "card absent")
-    # A prose alias the board never uses as an assignee ("Hermes" for generalist) is not a mismatch.
-    assert checks.check("card", {"id": "t_0123abcd", "assignee": "hermes"}) == ("unverified", "assignee_not_a_board_profile")
+    # An unknown name remains unverifiable rather than being treated as a profile.
+    assert checks.check("card", {"id": "t_0123abcd", "assignee": "Lars"}) == ("unverified", "assignee_not_a_board_profile")
+
+
+@pytest.mark.parametrize("alias", ["john", "hermes", " JoHn ", " HERMES "])
+def test_card_generalist_alias_checks_owner_and_joint_status(board, alias):
+    checks = module("checks")
+    # The alias is deterministic even when generalist has no history on this board.
+    wrong_owner = checks.check("card", {"id": "t_0000cccc", "assignee": alias})
+    with sqlite3.connect(board) as db:
+        db.execute("INSERT INTO tasks VALUES('t_11111111','ready','generalist',NULL)")
+    before = board.read_bytes()
+    ref = {"id": "t_11111111", "assignee": alias, "status": "ready"}
+    assert checks.check("card", ref) == ("reproduced", "")
+    assert ref["assignee"] == alias
+    assert wrong_owner == ("failed", "card assignee cody, expected generalist")
+    assert checks.check("card", {**ref, "status": "done"}) == (
+        "failed", "card status ready, expected done")
+    assert board.read_bytes() == before
+
+
+@pytest.mark.parametrize("alias", ["john", "hermes"])
+@pytest.mark.parametrize("source", ["tasks", "task_runs"])
+def test_card_real_profile_wins_over_generalist_alias(board, alias, source, tmp_path):
+    checks = module("checks")
+    with sqlite3.connect(board) as db:
+        db.execute("INSERT INTO tasks VALUES('t_11111111','ready','generalist',NULL)")
+        if source == "tasks":
+            db.execute("INSERT INTO tasks VALUES('t_22222222','ready',?,NULL)", (alias,))
+        else:
+            db.execute("INSERT INTO task_runs VALUES(1,'t_0000cccc',?,0)", (alias,))
+    assert checks.check("card", {"id": "t_11111111", "assignee": alias.upper()}) == (
+        "failed", f"card assignee generalist, expected {alias}")
+    if source == "tasks":
+        assert checks.check("card", {"id": "t_22222222", "assignee": alias}) == ("reproduced", "")
+    # A real profile on one board must not suppress aliases on another board.
+    _board(tmp_path / "kanban/boards/other/kanban.db", rows=(("t_33333333", "ready", "generalist"),))
+    assert checks.check("card", {"id": "t_33333333", "assignee": alias}) == ("reproduced", "")
 
 
 def test_card_bare_string_reference_and_case(board):
@@ -183,7 +219,7 @@ def test_card_former_run_holder_is_a_board_profile_not_an_alias(tmp_path, monkey
     assert checks.check("card", {"id": "t_1234abcd", "status": "done"}) == ("failed", "card status blocked, expected done")
     assert checks.check("card", {"id": "t_1234abcd", "assignee": "gurney"}) == ("failed", "card assignee cody, expected gurney")
     assert checks.check("card", {"id": "t_1234abcd", "status": "done", "assignee": "gurney"})[0] == "failed"
-    assert checks.check("card", {"id": "t_1234abcd", "assignee": "hermes"}) == ("unverified", "assignee_not_a_board_profile")
+    assert checks.check("card", {"id": "t_1234abcd", "assignee": "Lars"}) == ("unverified", "assignee_not_a_board_profile")
 
 
 def test_card_reviewer_handed_back_to_implementer_is_failed(board):
