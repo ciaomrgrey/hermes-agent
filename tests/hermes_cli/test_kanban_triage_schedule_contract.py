@@ -1,8 +1,7 @@
-"""t_059aaa02 prerequisite probes, NOT a release candidate.
+"""t_059aaa02: reason-only scheduling must not release Triage or write audit lies.
 
-Native lifecycle analogues of the two finite waits and release-held countercase.
-No production cards or databases are opened. CLI no-mutation cases are intended
-REDs on the base; a reason string must never authorize releasing Triage.
+Native lifecycle analogues, not production-history clones. No production cards
+or databases are opened. Typed operator parking is tested separately.
 """
 import argparse
 from pathlib import Path

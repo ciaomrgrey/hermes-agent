@@ -1021,6 +1021,42 @@ hermes kanban create "nightly backup audit" \
   --assignee ops --scheduled-at "2026-06-01T03:00:00Z"
 ```
 
+### Parking a finite wait directly from Triage
+
+An operator can park one exact Triage revision without passing through Todo or
+Ready. This is an operator routing decision, not a hold classifier: do not select
+cards still awaiting human, account, security, release or external-event permission.
+A future natural run is evidence to inspect later, not acceptance or permission.
+
+First read `hermes kanban show <id> --json`. Review the body, history and evidence;
+use the maximum `id` in its `events` array as the compare-and-swap token:
+
+```bash
+hermes kanban schedule <id> "Inspect natural-run evidence after this time" \
+  --not-before "2026-12-06T09:45:00+01:00" \
+  --expected-event-id <latest-event-id> \
+  --evidence-ref "<owner-decision-reference>"
+```
+
+All three flags and a nonblank reason are required for this Triage path; repeat
+`--evidence-ref` for additional references. Event-only gates without a date stay
+in Triage. Typed flags never fall back to ordinary scheduling, and bulk `--ids`
+is refused. Workers and delegate children cannot use this transition. Missing or
+stale tokens, non-Triage cards, outstanding claims/runs and review-derived
+resumable phases are refused without an audit comment or other logical DB write.
+
+The update, `scheduled` event and comment commit together. The event retains the
+exact date, evidence references, actor, reason, prior status and CAS token; existing
+body, assignment, runs, links and block-loop provenance remain unchanged. Every
+new event invalidates the old token; after a refusal, re-read rather than retrying
+blindly.
+
+**This parks in the Scheduled column; it does not set `scheduled_at`, automatically
+wake the card, enforce the date during unblock, or approve execution.** The operator
+must inspect evidence after `not_before` and use native `hermes kanban unblock <id>`
+only when all prerequisites are satisfied. If the date has already passed, dispose
+of the card directly rather than parking it for a future wake.
+
 ### Respawn guard
 
 The dispatcher refuses to re-spawn a ready task when it hit a quota/auth/429 error on the previous run (`blocker_auth`), or completed a run successfully within the guard window (`recent_success`), or a recent task comment links to a GitHub PR (`active_pr`). Two cooldowns hold a card without ever counting against it: `rate_limit_cooldown` after a quota-wall requeue and `infrastructure_cooldown` after the host refused to place the worker (no restart-safe systemd scope — see [Workers and systemd cgroups](#workers-and-systemd-cgroups)); both share the `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS` window (default 300 s). This prevents repeat worker storms on the same bug or task while a human catches up. See the `respawn_guarded` row in the [event reference](#event-reference).
