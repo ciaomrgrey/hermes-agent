@@ -327,9 +327,13 @@ _SPECS = [
         _TASK_ID,
         _arg("reason", nargs="*", help="Reason/timing note (also appended as a comment)"),
         _bulk_ids("schedule"),
+        _arg("--not-before", help="Triage only: timezone-qualified ISO-8601 gate (no automatic wake)"),
+        _arg("--expected-event-id", type=int, help="Triage only: latest event ID from show --json (CAS)"),
+        _arg("--evidence-ref", dest="evidence_refs", action="append",
+             help="Triage only: evidence reference; repeat for multiple references"),
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
-        _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),
+        _reason("Optional reason/note — recorded atomically on successful unblock. Quote multi-word reasons."),
         _TASK_IDS,
     ], help="Return blocked/scheduled tasks to ready, or todo while parents remain open"),
     _cmd("request-review", [
