@@ -724,25 +724,22 @@ def get_wedged_job_ids() -> "frozenset[str]":
     floor_seconds = _inflight_min_allowance_minutes() * 60.0
     unresolved = [key for key in ages if key not in allowances]
     if unresolved:
-        # One jobs.json parse per run, not per tick per job: the restart drain polls this every
-        # 0.1 s on the event loop for the whole wait, and get_job() re-reads the file each call.
-        # ``load_jobs`` reads the ACTIVE scope's store, so only claims from that home can have
-        # their interval resolved; a claim from another profile falls back to the floor.
-        by_id: dict = {}
-        with contextlib.suppress(Exception):
-            from cron.jobs import load_jobs
-            by_id = {j.get("id"): j for j in load_jobs()}
-        local_home = hermes_home_key(_get_hermes_home())
+        # One parse per owning home for unresolved runs, not per job per drain poll (0.1 s).
+        # The host ticks every profile: the active scope's store cannot resolve foreign claims.
+        from cron.jobs import load_jobs
+
+        jobs_by_home: dict = {}
+        for home_key in {key[0] for key in unresolved}:
+            jobs_by_home[home_key] = {}
+            with contextlib.suppress(Exception), use_cron_store(_inflight_home_path(home_key)):
+                jobs_by_home[home_key] = {j.get("id"): j for j in load_jobs()}
+        for key in unresolved:
+            interval_minutes = _job_interval_minutes(jobs_by_home[key[0]].get(key[1]) or {})
+            allowances[key] = max(floor_seconds, 2.0 * (interval_minutes or 0) * 60.0)
         with _running_lock:
             for key in unresolved:
-                allowance = floor_seconds
-                local_job = by_id.get(key[1]) if key[0] == local_home else None
-                interval_minutes = _job_interval_minutes(local_job or {})
-                if interval_minutes:
-                    allowance = max(allowance, 2.0 * interval_minutes * 60.0)
-                allowances[key] = allowance
                 if key in _running_job_ids:  # released meanwhile -> don't resurrect the entry
-                    _running_allowance_s[key] = allowance
+                    _running_allowance_s[key] = allowances[key]
     return frozenset(
         key[1] for key, age in ages.items() if age >= max(allowances[key], floor_seconds))
 
