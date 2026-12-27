@@ -140,7 +140,8 @@ def _is_int(text: str) -> bool:
 def _selection_attempt_tokens(text: str, choices: Optional[List[str]] = None) -> Optional[List[str]]:
     """Tokens when ``text`` looks like a typed selection (bare int, comma list,
     all-numeric space list); None for free prose so the gateway can release the
-    clarify. Comma-list labels may span up to the longest choice's word count."""
+    clarify. Only numbers or actual choice labels establish selection intent;
+    a comma and short clauses are also ordinary prose."""
     stripped = str(text).strip()
     if not stripped:
         return None
@@ -150,8 +151,7 @@ def _selection_attempt_tokens(text: str, choices: Optional[List[str]] = None) ->
         return [stripped] if digits.isdigit() or _is_int(stripped) else None
     if "," not in stripped or not tokens:
         return tokens or None
-    max_words = max(1, max((len(str(c).split()) for c in choices or []), default=1))
-    return tokens if all(t.isdigit() or len(t.split()) <= max_words for t in tokens) else None
+    return tokens if all(_is_int(t) or _match_label(t, choices or []) is not None for t in tokens) else None
 
 
 def _coerce_text_response(entry: _ClarifyEntry, response: str) -> Optional[str]:

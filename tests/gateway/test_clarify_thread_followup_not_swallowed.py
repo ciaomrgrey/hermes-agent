@@ -19,7 +19,12 @@ adapter's numbered-text fallback (which flips ``awaiting_text`` at send time)
 keep accepting free text.
 """
 
+import asyncio
 from unittest.mock import patch
+from pathlib import Path
+
+from gateway.config import GatewayConfig
+from gateway.session import SessionStore
 
 import pytest
 
@@ -38,6 +43,7 @@ SESSION_KEY = "agent:main:slack:dm:D123:1111.2222"
 class _StubAdapter(BasePlatformAdapter):
     def __init__(self):
         super().__init__(PlatformConfig(enabled=True, token="test"), Platform.SLACK)
+        self.sent = []
 
     async def connect(self, *, is_reconnect: bool = False):
         return True
@@ -46,6 +52,7 @@ class _StubAdapter(BasePlatformAdapter):
         pass
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.sent.append(content)
         return SendResult(success=True, message_id="m1")
 
     async def get_chat_info(self, chat_id):
@@ -91,13 +98,23 @@ def _clear_clarify_state():
         cm._notify_cbs.clear()
 
 
+@pytest.fixture(autouse=True)
+def transcript_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    with patch("gateway.run.GatewayRunner.session_store", store, create=True):
+        yield store
+    store.close_all_db_handles()
+
+
 def _make_runner(adapter):
     from gateway.run import GatewayRunner
 
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._startup_restore_in_progress = False
     runner._scale_to_zero_note_real_inbound = lambda: None
-    runner._is_user_authorized = lambda source: True
+    runner._is_user_authorized = lambda source, **kwargs: True
     runner._session_key_for_source = lambda source: SESSION_KEY
     runner._delivery_adapter_for = lambda source: adapter
     runner._update_prompt_pending = {}
@@ -119,7 +136,12 @@ async def _dispatch(runner, event):
 
 
 @pytest.mark.asyncio
-async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
+@pytest.mark.parametrize("reply", [
+    "just checking the visual UI, no need to pass any data",
+    "All three, and tell me when each one is done please",
+    "No, I want you to fix the whole process",
+])
+async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify(reply):
     """Arbitrary prose during a pending button-clarify continues as a normal turn."""
     _clear_clarify_state()
     from tools import clarify_gateway as cm
@@ -127,11 +149,16 @@ async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
     # Native interactive multi-choice prompt: awaiting_text stays False.
-    entry = cm.register("cl-native", SESSION_KEY, "Pick a UI variant", ["buttons", "dropdown"])
+    entry = cm.register("cl-native", SESSION_KEY, "Pick a UI variant", [
+        "Start renders and site builds in the background and report when done",
+        "Use buttons only for a go live yes or no decision",
+        "Fix the dropped typed answer without changing the other workflow",
+        "Leave the current process unchanged",
+    ], multi_select=True)
     assert entry.awaiting_text is False
 
     with pytest.raises(_FellThroughIntercept):
-        await _dispatch(runner, _event("just checking the visual UI, no need to pass any data"))
+        await _dispatch(runner, _event(reply))
 
     # The prose is not accepted as the answer, but the clarify must be
     # released before normal busy routing so redirect-to-steer can drain.
@@ -221,7 +248,7 @@ async def test_native_multi_select_out_of_range_keeps_clarify_pending():
 
     result = await _dispatch(runner, _event("99"))
 
-    assert result == ""
+    assert result and "1" in result and "3" in result
     with cm._lock:
         still = cm._entries.get("cl-ms-oor")
     assert still is not None
@@ -249,7 +276,7 @@ async def test_native_multi_select_bad_comma_list_keeps_clarify_pending():
 
     result = await _dispatch(runner, _event("1,99"))
 
-    assert result == ""
+    assert result and "1" in result and "3" in result
     with cm._lock:
         still = cm._entries.get("cl-ms-bad")
     assert still is not None
@@ -308,3 +335,81 @@ async def test_prose_still_accepted_after_other_flips_text_capture():
     assert entry.event.is_set()
     assert entry.response == "a carousel actually"
     _clear_clarify_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, reply", [
+    ("multi", "1,2"), ("single", "2"), ("open", "No, use another process"),
+    ("other", "No, use another process"), ("multi", "7"), ("single", "7"),
+])
+async def test_consumed_clarify_text_is_a_user_row(mode, reply, transcript_store):
+    from tools import clarify_gateway as cm
+
+    _clear_clarify_state()
+    adapter = _CardAdapter()
+    runner = _make_runner(adapter)
+    event = _event(reply)
+    session = transcript_store.get_or_create_session(event.source)
+    runner._session_key_for_source = lambda source: session.session_key
+    entry = cm.register("stored-reply", session.session_key, "Pick",
+                        None if mode == "open" else ["one", "two", "three", "four"],
+                        multi_select=mode == "multi")
+    if mode == "other":
+        cm.mark_awaiting_text(entry.clarify_id)
+    try:
+        adapter._session_store = transcript_store
+        adapter._message_handler = runner._handle_message
+        adapter._active_sessions[session.session_key] = asyncio.Event()
+        await adapter.handle_message(event)
+        result = "\n".join(adapter.sent)
+        rows = transcript_store.load_transcript(session.session_id)
+        assert [(row["role"], row["content"]) for row in rows] == [("user", reply)]
+        assert transcript_store.has_platform_message_id(session.session_id, str(event.message_id))
+        if reply == "7":
+            assert result and "1" in result and "4" in result
+            assert "\n" not in result
+            assert not entry.event.is_set()
+        else:
+            assert result == ""
+            assert entry.event.is_set()
+    finally:
+        cm.clear_session(session.session_key)
+
+
+@pytest.mark.asyncio
+async def test_comma_prose_runs_a_normal_turn_and_is_stored(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from gateway.run import GatewayRunner
+    from tools import clarify_gateway as cm
+
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner = GatewayRunner(config=GatewayConfig())
+    runner._is_user_authorized = lambda source, **kwargs: True
+    adapter = _CardAdapter()
+    runner._delivery_adapter_for = lambda source: adapter
+    adapter._message_handler = runner._handle_message
+    adapter._session_store = runner.session_store
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": "follow-up handled", "messages": [], "agent_persisted": False,
+    })
+    event = _event("All three, and tell me when each one is done please")
+    session = runner.session_store.get_or_create_session(event.source)
+    adapter._active_sessions[session.session_key] = asyncio.Event()
+    entry = cm.register("comma-prose", session.session_key, "Pick", [
+        "Start renders and site builds in the background and report when done",
+        "Use buttons only for a go live yes or no decision",
+        "Fix the dropped typed answer without changing the other workflow",
+        "Leave the current process unchanged",
+    ], multi_select=True)
+    try:
+        await adapter.handle_message(event)
+        assert entry.event.is_set()
+        assert entry.response == ""
+        runner._run_agent.assert_awaited_once()
+        assert "follow-up handled" in adapter.sent
+        rows = runner.session_store.load_transcript(session.session_id)
+        assert [row["content"] for row in rows if row["role"] == "user"] == [event.text]
+        assert runner.session_store.has_platform_message_id(session.session_id, str(event.message_id))
+    finally:
+        cm.clear_session(session.session_key)
+        runner.session_store.close_all_db_handles()
