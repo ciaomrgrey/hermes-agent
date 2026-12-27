@@ -18,6 +18,14 @@ params=..., timeout=15)` with these required string fields:
 - `plugin_id`: plugin identifier whose injection consent is checked.
 - `content`: internal handoff text, nonempty and at most 16,000 characters.
 
+Optionally supply `expected_source` with exactly three nonempty string fields:
+`chat_id`, `user_id`, and `chat_type`. The gateway compares all three against the
+restored source copy immediately before dispatch. A mismatch refuses admission;
+it cannot redirect to a different conversation or relax authorization. Use this
+when a mutable configured home is not sufficient proof of the intended recipient.
+The caller supplies its independently trusted identity; the core has no
+estate-specific recipient or DM policy. Malformed constraints fail before scheduling.
+
 The target profile must explicitly set
 `plugins.entries.<plugin_id>.allow_gateway_injection: true`. An explicit
 `enabled: false` denies injection. The control socket remains local-user-only;

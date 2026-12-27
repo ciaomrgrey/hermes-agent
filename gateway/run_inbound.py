@@ -1861,6 +1861,7 @@ class GatewayInboundMixin:
     async def _dispatch_plugin_message_injection(
         self, *, session_key: str, content: str, plugin_id: str,
         expected_session_id: str | None = None, require_receipt: bool = False,
+        expected_source: dict[str, str] | None = None,
     ) -> bool:
         """Route a plugin-triggered turn through the session's live adapter."""
         def _accepting() -> bool:
@@ -1876,6 +1877,11 @@ class GatewayInboundMixin:
 
         from gateway.session_identity import replace_source
         source = replace_source(self._restored_source(entry))
+        # Compare the restored copy used for dispatch, not a home-config guess
+        # or a stale earlier listing. Caller constraints never expand authority.
+        if expected_source is not None and any(
+                getattr(source, key, None) != value for key, value in expected_source.items()):
+            return False
         try:
             authorized = self._is_user_authorized_for_source(source, allow_adapter_delegation=False)
         except Exception:

@@ -20,6 +20,11 @@ def inject_home_message_verb(runner, loop):
         if any(not isinstance(params.get(k), str) or not params[k]
                for k in ('profile', 'platform', 'plugin_id', 'content')):
             return {'status': 'rejected', 'error': 'profile, platform, plugin_id and content required'}
+        expected = params.get('expected_source')
+        if expected is not None and (not isinstance(expected, dict)
+                or set(expected) != {'chat_id', 'user_id', 'chat_type'}
+                or any(not isinstance(v, str) or not v for v in expected.values())):
+            return {'status': 'rejected', 'error': 'expected_source requires chat_id, user_id and chat_type strings'}
         if len(params['content']) > 16000:
             return {'status': 'rejected', 'error': 'content too large'}
         if loop.is_closed() or not runner._running or runner._draining:
@@ -81,7 +86,8 @@ async def _inject_home_message(runner, params):
         entry = matches[0]
         accepted = await runner._dispatch_plugin_message_injection(
             session_key=entry.session_key, content=params['content'], plugin_id=params['plugin_id'],
-            expected_session_id=entry.session_id, require_receipt=True)
+            expected_session_id=entry.session_id, require_receipt=True,
+            expected_source=params.get('expected_source'))
         receipt = {'status': 'admitted' if accepted else 'rejected', 'profile': profile,
                    'session_key': entry.session_key, 'session_id': entry.session_id,
                    'platform': platform.value, 'chat_id': str(target.chat_id),
