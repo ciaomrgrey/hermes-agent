@@ -206,8 +206,17 @@ def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:
 
 def attempt_text_response_for_session(session_key: str, response: str) -> str:
     """Try to resolve the oldest pending clarify from typed text; returns a TEXT_* outcome."""
-    entry = get_pending_for_session(session_key, include_choice_prompts=True)
-    if entry is None:
+    return _attempt_text_response(get_pending_for_session(session_key, include_choice_prompts=True), response)
+
+
+def attempt_text_response(clarify_id: str, response: str) -> str:
+    """Settle only the prompt captured before async reply preparation/storage lookup."""
+    with _lock:
+        return _attempt_text_response(_entries.get(clarify_id), response)
+
+
+def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str:
+    if entry is None or entry.event.is_set():
         return TEXT_NO_PENDING
     coerced, reason = _coerce_text_response_detailed(entry, response)
     if coerced is None:

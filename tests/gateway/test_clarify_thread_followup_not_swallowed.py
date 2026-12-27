@@ -413,3 +413,74 @@ async def test_comma_prose_runs_a_normal_turn_and_is_stored(tmp_path, monkeypatc
     finally:
         cm.clear_session(session.session_key)
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["prepare_text", "peek_session"])
+@pytest.mark.parametrize("reply", ["1", "7", "No, please do something else"])
+async def test_replaced_clarify_routes_original_reply_once(tmp_path, monkeypatch, boundary, reply):
+    """A reply captured for one prompt must never answer/cancel a later prompt."""
+    from unittest.mock import AsyncMock
+    from gateway.run import GatewayRunner
+    from tools import clarify_gateway as cm
+
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner = GatewayRunner(config=GatewayConfig())
+    runner._is_user_authorized = lambda source, **kwargs: True
+    adapter = _CardAdapter()
+    runner._delivery_adapter_for = lambda source: adapter
+    adapter._message_handler = runner._handle_message
+    adapter._session_store = runner.session_store
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": "displaced reply handled", "messages": [], "agent_persisted": False,
+    })
+    event = _event(reply)
+    session = runner.session_store.get_or_create_session(event.source)
+    adapter._active_sessions[session.session_key] = asyncio.Event()
+    original = cm.register("old-question", session.session_key, "Color?", ["red", "green"])
+    replacement = None
+
+    def replace_prompt():
+        nonlocal replacement
+        cm.clear_session(session.session_key)
+        replacement = cm.register("new-question", session.session_key, "Proceed?", ["yes", "no"])
+
+    if boundary == "peek_session":
+        store = runner.async_session_store
+        peek = store.peek_session_id
+
+        async def swap_after_peek(self, key):
+            result = await peek(key)
+            if replacement is None:
+                replace_prompt()
+            return result
+
+        monkeypatch.setattr(type(store), "peek_session_id", swap_after_peek, raising=False)
+    else:
+        prepare = runner._prepare_clarify_reply_text
+
+        async def swap_after_prepare(incoming):
+            result = await prepare(incoming)
+            replace_prompt()
+            return result
+
+        monkeypatch.setattr(runner, "_prepare_clarify_reply_text", swap_after_prepare)
+
+    try:
+        await adapter.handle_message(event)
+        assert replacement is not None
+        assert not replacement.event.is_set()
+        assert replacement.response is None
+        assert cm.get_pending_for_session(session.session_key, include_choice_prompts=True) is replacement
+        assert original.event.is_set()
+        assert original.response == ""
+        assert adapter.retired == []
+        runner._run_agent.assert_awaited_once()
+        assert adapter.sent.count("displaced reply handled") == 1
+        assert not any("Please choose" in message for message in adapter.sent)
+        rows = runner.session_store.load_transcript(session.session_id)
+        assert [row["content"] for row in rows if row["role"] == "user"] == [reply]
+        assert runner.session_store.has_platform_message_id(session.session_id, str(event.message_id))
+    finally:
+        cm.clear_session(session.session_key)
+        runner.session_store.close_all_db_handles()

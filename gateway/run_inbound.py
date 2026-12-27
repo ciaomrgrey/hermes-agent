@@ -391,7 +391,7 @@ class GatewayInboundMixin:
         if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
             return None
         _reply_session_id = await self.async_session_store.peek_session_id(_quick_key)
-        _text_outcome = _clarify_mod.attempt_text_response_for_session(_quick_key, _raw_clarify_reply)
+        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
         if _text_outcome in (_clarify_mod.TEXT_RESOLVED, _clarify_mod.TEXT_REJECTED_SELECTION):
             # Consumed replies never reach normal turn persistence. Append to the transcript,
             # not the active model history (a tool call is still in flight).
