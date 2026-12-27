@@ -53,7 +53,8 @@ async def test_home_injection_real_socket_existing_route_profile_scope(tmp_path,
     try:
         for profile in ('alpha', 'beta', 'alpha'):
             receipt = await asyncio.to_thread(query_gateway_control, tmp_path, 'inject-home-message', params={
-                'profile': profile, 'platform': 'telegram', 'plugin_id': 'test-wake', 'content': '/approve always'}, timeout=15)
+                'profile': profile, 'platform': 'telegram', 'plugin_id': 'test-wake', 'content': '/approve always',
+                'expected_source': {'chat_id': '42', 'user_id': '42', 'chat_type': 'dm'}}, timeout=15)
             assert receipt['status'] == 'admitted', receipt
             assert receipt['session_id'] == entries[profile].session_id
             for adapter in adapters.values():
@@ -77,6 +78,14 @@ async def test_home_injection_real_socket_existing_route_profile_scope(tmp_path,
                 'profile': profile, 'platform': 'telegram', 'plugin_id': plugin, 'content': 'PASS'}, timeout=15)
             assert receipt['status'] == 'rejected'
         assert len(received) == 3
+        # A configured home and authorized user do not establish caller intent.
+        for key, value in [('chat_id', '99'), ('user_id', '99'), ('chat_type', 'group')]:
+            expected = {'chat_id': '42', 'user_id': '42', 'chat_type': 'dm', key: value}
+            receipt = await asyncio.to_thread(query_gateway_control, tmp_path, 'inject-home-message', params={
+                'profile': 'alpha', 'platform': 'telegram', 'plugin_id': 'test-wake', 'content': 'PASS',
+                'expected_source': expected}, timeout=15)
+            assert receipt['status'] == 'rejected'
+        assert len(received) == 3
         runner._is_user_authorized_for_source = lambda *a, **kw: False
         receipt = await asyncio.to_thread(query_gateway_control, tmp_path, 'inject-home-message', params={
             'profile': 'alpha', 'platform': 'telegram', 'plugin_id': 'test-wake', 'content': 'PASS'}, timeout=15)
@@ -97,3 +106,17 @@ async def test_home_injection_real_socket_existing_route_profile_scope(tmp_path,
         await server.stop()
         for adapter in adapters.values():
             await adapter.disconnect()
+
+
+@pytest.mark.parametrize('expected', [{}, {'chat_id': '42'}, '42',
+    {'chat_id': 42, 'user_id': '42', 'chat_type': 'dm'},
+    {'chat_id': '42', 'user_id': '', 'chat_type': 'dm'},
+    {'chat_id': '42', 'user_id': '42', 'chat_type': 'dm', 'extra': 'ignored'}])
+def test_invalid_source_constraints_fail_before_scheduling(expected):
+    from gateway.run_home_injection import inject_home_message_verb
+    # No usable runner/loop: malformed constraints cannot get as far as scheduling.
+    handler = inject_home_message_verb(None, None)
+    receipt = handler({'profile': 'alpha', 'platform': 'telegram', 'plugin_id': 'test-wake',
+                       'content': 'PASS', 'expected_source': expected})
+    assert receipt['status'] == 'rejected'
+    assert 'expected_source' in receipt['error']
