@@ -128,6 +128,8 @@ async def test_voice_reply_settles_only_the_clarify_it_was_checked_against():
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)})
     runner._delivery_adapter_for = lambda _source: None
+    runner.session_store = MagicMock()
+    runner.session_store.peek_session_id.return_value = "requester-session"
     runner._pending_event_audio_paths = lambda _event: ["voice.ogg"]
     runner._prepare_clarify_reply_text = transcribe
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="alice")

@@ -392,8 +392,8 @@ class GatewayInboundMixin(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
     ) -> Optional[str]:
         """Intercept a reply to a pending clarify prompt; None when the message falls through.
-        Free text answers open-ended/"Other" prompts; "2" answers a multi-choice one. Resolved/retained
-        replies return "" so adapters don't double-post — the agent produces the next user-facing message."""
+        Free text answers open-ended/"Other" prompts; "2" answers a multi-choice one. Resolved
+        replies return ""; a malformed selection returns a visible retry notice."""
         try:
             from approval import clarify_gateway as _clarify_mod
             _pending_clarify = _clarify_mod.get_pending_for_session(_quick_key, include_choice_prompts=True)
@@ -419,7 +419,17 @@ class GatewayInboundMixin(
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
+        _reply_session_id = await self.async_session_store.peek_session_id(_quick_key)
         _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        if _text_outcome in (_clarify_mod.TEXT_RESOLVED, _clarify_mod.TEXT_REJECTED_SELECTION):
+            # Consumed replies never reach normal turn persistence. Append to the transcript,
+            # not the active model history (a tool call is still in flight).
+            if not _reply_session_id:
+                _reply_session_id = (await self.async_session_store.get_or_create_session(source)).session_id
+            await self.async_session_store.append_to_transcript(_reply_session_id, {
+                "role": "user", "content": event.text if not _clarify_has_audio else _raw_clarify_reply,
+                "platform_message_id": event.message_id,
+            })
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",
@@ -446,9 +456,8 @@ class GatewayInboundMixin(
                         logger.debug("Failed to retire clarify card after typed answer", exc_info=True)
             return ""
         if _text_outcome == _clarify_mod.TEXT_REJECTED_SELECTION:
-            # Selection-shaped but invalid (out-of-range number, bad comma-list): keep the clarify
-            # armed for retry — don't cancel, don't treat as an unrelated follow-up.
-            return _retain("invalid selection attempt")
+            # An actual selection attempt is retryable, but never silently swallowed.
+            return t("gateway.clarify.invalid_selection", count=len(_pending_clarify.choices or []))
         if _text_outcome == _clarify_mod.TEXT_REJECTED_PROSE:
             # Native-choice prompts reject unmatched prose so it continues through normal busy
             # routing. Release this clarify first: redirect() degrades to steer() while tools

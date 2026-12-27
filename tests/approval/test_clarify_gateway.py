@@ -12,6 +12,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from tests.waiting import wait_until
 
 
@@ -356,26 +358,38 @@ class TestNativeRejectClassification:
         value, reason = cm._coerce_text_response_detailed(entry, "1,99")
         assert value is None
         assert reason == "invalid_selection"
-        assert cm.attempt_text_response("ms-bad", "nope,nope") == (
+        assert cm.attempt_text_response("ms-bad", "1,99") == (
             cm.TEXT_REJECTED_SELECTION
         )
         pending = cm.get_pending_for_session("sk-ms2", include_choice_prompts=True)
         assert pending is not None
         assert not pending.event.is_set()
 
-    def test_multi_select_free_prose_is_rejected_prose(self):
+    @pytest.mark.parametrize("reply", [
+        "just checking the visual UI, no need to pass any data",
+        "All three, and tell me when each one is done please",
+        "No, I want you to fix the whole process",
+        "No, thanks",
+        "nope,nope",
+    ])
+    def test_multi_select_free_prose_is_rejected_prose(self, reply):
         from approval import clarify_gateway as cm
 
         entry = cm.register(
-            "ms-prose", "sk-ms3", "Pick some", ["A", "B"], multi_select=True,
+            "ms-prose", "sk-ms3", "Pick some", [
+                "Start renders and site builds in the background and report when done",
+                "Use buttons only for a go live yes or no decision",
+                "Fix the dropped typed answer without changing the other workflow",
+                "Leave the current process unchanged",
+            ], multi_select=True,
         )
         value, reason = cm._coerce_text_response_detailed(
-            entry, "just checking the visual UI, no need to pass any data",
+            entry, reply,
         )
         assert value is None
         assert reason == "prose"
         assert cm.attempt_text_response(
-            "ms-prose", "just checking the visual UI, no need to pass any data",
+            "ms-prose", reply,
         ) == cm.TEXT_REJECTED_PROSE
 
     def test_single_select_out_of_range_is_invalid_selection(self):

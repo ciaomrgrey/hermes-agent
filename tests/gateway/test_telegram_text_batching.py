@@ -6,7 +6,7 @@ from the same session and aggregate them before dispatching.
 """
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -639,6 +639,8 @@ async def test_plugin_rewrite_of_a_voice_note_reply_is_the_clarify_answer(hook_r
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)})
     runner._delivery_adapter_for = lambda _source: None
+    runner.session_store = MagicMock()
+    runner.session_store.peek_session_id.return_value = "voice-reply-session"
     runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["replied-to speech"]))
     event = await runner._hm_pre_gateway_dispatch_hook(event, event.source)
     session = "agent:main:telegram:dm:12345"

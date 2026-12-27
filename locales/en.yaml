@@ -786,6 +786,7 @@ gateway:
     option_line: "  {index}. {choice}"
     question: "❓ {question}"
     answered: "✅ answered: {response}"
+    invalid_selection: "Please choose a number from 1 to {count} or tap Other to type an answer."
     cancelled: "↩️ Clarification cancelled — your message will be handled as a follow-up."
     expired: "⏳ This prompt expired — please send a new request."
     native_stream_placeholder: "💬 Waiting for your choice..."
