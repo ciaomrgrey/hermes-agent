@@ -1859,7 +1859,8 @@ class GatewayInboundMixin:
         return True
 
     async def _dispatch_plugin_message_injection(
-        self, *, session_key: str, content: str, plugin_id: str
+        self, *, session_key: str, content: str, plugin_id: str,
+        expected_session_id: str | None = None, require_receipt: bool = False,
     ) -> bool:
         """Route a plugin-triggered turn through the session's live adapter."""
         def _accepting() -> bool:
@@ -1869,6 +1870,8 @@ class GatewayInboundMixin:
             return False
         entry = await self.async_session_store.lookup_by_session_key(session_key)
         if entry is None or entry.origin is None or not _accepting():
+            return False
+        if expected_session_id is not None and entry.session_id != expected_session_id:
             return False
 
         from gateway.session_identity import replace_source
@@ -1892,7 +1895,7 @@ class GatewayInboundMixin:
         if adapter is None:
             return False
 
-        await adapter.handle_message(MessageEvent(
+        event = MessageEvent(
             text=content, message_type=MessageType.TEXT, source=source, internal=True,
             allow_gateway_control=False,
             metadata={
@@ -1900,7 +1903,15 @@ class GatewayInboundMixin:
                 "gateway_session_key": session_key, "gateway_session_id": entry.session_id,
                 "gateway_session_strict": True,
             },
-        ))
+        )
+        if require_receipt:
+            from gateway.wake import WakeNotAccepted, admit_internal_event
+            try:
+                await admit_internal_event(adapter, event)
+            except WakeNotAccepted:
+                return False
+        else:
+            await adapter.handle_message(event)
         logger.info(
             "Plugin message injection dispatched: plugin=%s session=%s session_id=%s",
             plugin_id, session_key, entry.session_id,
