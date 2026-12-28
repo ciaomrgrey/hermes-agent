@@ -33,7 +33,10 @@ def with_outcome(verdict, evaluated):
 
 def register(ctx):
     from .cli import register_cli
+    from .workspace_evidence import before_tool
     register_cli(ctx)
+    # Retention is deterministic and profile-independent, not the optional LLM gate.
+    ctx.register_hook("pre_tool_call", before_tool)
     def before_turn_end(final_response, session_id="", task_id="", turn_id="",
                         already_blocked=False, can_continue=True, user_message=None,
                         messages=None, source_identity=None, **kwargs):

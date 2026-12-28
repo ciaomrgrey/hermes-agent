@@ -1,0 +1,23 @@
+{
+  "summary": "Plutus live acceptance PASS for 1e737ec4 (installed sha256 a5687d4b…f45c, matches the reviewed packet byte-for-byte). A live default-route NFLX/USDG 24h run hit the real Alchemy monthly cap, printed the exact fallback line, finished on public with exit 0, DISCLOSED/WITHIN_BOUND, and had no key in the output. A forced-public run of the same pool gave identical numbers apart from the head-block window offset. All 11 reviewed tests pass against the installed file, including recorded NFLX healthy-Alchemy byte parity. Gurney's technical PASS on t_6aae6e1b covers criterion (3).",
+  "metadata": {
+    "domain_acceptance": "PASS",
+    "accepted_commit": "1e737ec4b9f0e12a7a3bfaec419a88a42090ea0d",
+    "installed_sha256": "a5687d4b84ddaa1f2f21477c1fe47045191f71aa4d7630c3cf9322f3c602f45c",
+    "criterion_1_live_fallback": {
+      "pool": "0x59895c0302f41aeaa129d2fa2442cec01e7ef45e (NFLX/USDG 0.3% v3)",
+      "hours": 24,
+      "exit": 0,
+      "stderr": ["rpc route: alchemy", "Monthly capacity limit exceeded (URL [REDACTED])", "rpc route: public (alchemy capacity exceeded)"],
+      "status": "DISCLOSED / WITHIN_BOUND",
+      "fees_10k_24h": "$2.06, TIR 100%",
+      "key_in_output": false
+    },
+    "forced_public_cross_check": "RPC_ROUTE=public same pool: exit 0, no fallback banner, stdout differs only in window block numbers (head moved ~229 blocks); fee figures identical",
+    "criterion_2_parity": "Healthy-Alchemy live parity cannot run while the account is capped; 11/11 reviewed tests run with WRAPPER=installed file, including test_recorded_one_pool_alchemy_report_is_byte_identical and test_success_is_byte_identical_to_original",
+    "criterion_3": "Gurney technical PASS t_6aae6e1b 2026-12-28T04:11:33Z on the same commit",
+    "evidence_files": "/Users/claudia/hermes/home/kanban/boards/estate/workspaces/t_8cfb397c/{live,pub}.{out,err}",
+    "residual_risk": "Fresh healthy-Alchemy byte parity is unverified live until the cap resets; recorded-fixture parity covers the wrapper's normal path",
+    "worker_session_id": "20261228_051339_a75a58"
+  }
+}

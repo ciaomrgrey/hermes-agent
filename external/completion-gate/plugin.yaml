@@ -1,5 +1,6 @@
 name: completion-gate
 version: "0.1.0"
-description: "Bounded, fail-open completion-claim reproduction before answer delivery. Opt-in."
+description: "Kanban evidence retention guard plus opt-in bounded completion-claim reproduction."
 hooks:
+  - pre_tool_call
   - before_turn_end
