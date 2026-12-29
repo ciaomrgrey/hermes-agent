@@ -27,6 +27,7 @@ def register_cli(ctx):
         metrics = sub.add_parser("metrics", help="Aggregate counts and rates, not cases")
         metrics.add_argument("--since", type=timestamp, help="Inclusive unix seconds or ISO-8601 local time")
         metrics.add_argument("--until", type=timestamp, help="Exclusive unix seconds or ISO-8601 local time")
+        sub.add_parser("corrections", help="Read-only post-close correction IDs, kinds and times")
         advice = sub.add_parser("advice", help="Record Gurney advice and its single attempted cycle")
         advice.add_argument("--profile", required=True)
         advice.add_argument("--task", required=True)
@@ -52,6 +53,13 @@ def register_cli(ctx):
             result = receipt_send(
                 settings, source_request_id=args.source_request_id,
                 card_id=args.card, message_file=args.message_file)
+        elif args.operation == "corrections":
+            result = [{"block_id": r["id"], "profile": r["profile"], "task_id": r["task_id"],
+                       "correction_kind": r["post_close_correction_kind"],
+                       "correction_id": r["post_close_correction_id"],
+                       "corrected_at": r["post_close_corrected_at"],
+                       "lookup": r["post_close_correction_lookup"]}
+                      for r in gate.events(resolve_corrections=True) if r["blocked_after_close"]]
         elif args.operation == "advice":
             gate.mark_advice(profile=args.profile, task_id=args.task, marker=args.marker)
             result = {"recorded": args.marker, "profile": args.profile, "task_id": args.task}

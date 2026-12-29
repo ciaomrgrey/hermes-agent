@@ -182,8 +182,9 @@ restart cannot reset the task ceiling. The ceiling, repeat-reason check and
 escalation dedup count only rows inside `block_window_seconds`: a long-lived
 session (a DM open for weeks) regains its budget instead of failing open forever
 after its first two blocks. Same normalized claim/mismatch with exact reference
-cannot block twice within the window. Only one block is honored per turn; its rework iteration is
-passed through, not independently certified. A later turn can reproduce the fix.
+cannot block twice within the window. Only one block is honored per turn. Ordinary
+rework passes through without assessment. A post-close worker rewrite is assessed
+for the card audit below, but is still never blocked twice. A later turn can reproduce the fix.
 Concurrent callbacks cannot exceed the ceiling. Recursive calls bypass extraction.
 
 SQLite stores claim hashes, whitelisted artefact kinds, deterministic mismatch
@@ -197,8 +198,93 @@ answer and repair request are excluded from durable conversation history.
 
 Unverified rate uses logged claim records as denominator; an extraction/crash
 failure contributes one unverified sentinel, not an invented claim count.
-Rework bypasses have no claim records and are separately visible as
-`reentrant_pass`. Metrics are evidence coverage, not percentage factual accuracy.
+Ordinary rework bypasses have no claim records and are separately visible as
+`reentrant_pass`; post-close rework assessments include their actual claim records.
+Metrics are evidence coverage, not percentage factual accuracy.
+
+## Blocks after a worker closes its card
+
+For a real `HERMES_KANBAN_TASK` worker, every reserved block synchronously checks
+that card on the native worker board (`HERMES_KANBAN_DB`, then native board
+resolution). It does not use the receipt checker's `kanban_db_path` override or
+search other boards. If the card is `done` or `blocked`, the gate posts a native
+Kanban comment as `completion-gate` before returning the repair request:
+
+    Completion gate block <event id>
+    <verbatim deterministic mismatch reason(s)>
+    final reply blocked after close; summary unverified until corrected
+
+Rejected answer/claim text, artefact references and exception strings are not
+copied to the card. Open cards and non-worker turns receive no comments. The
+card row/status/summary are untouched. This path sends no Slack, Telegram or
+Bot Chat messages; existing escalation behavior is unchanged.
+
+An additive `block_card_audits` table in the existing gate DB binds block ID to
+board path and `status_at_block`. Only the fresh-block path reads the committed
+status, without waiting for the board writer, and saves it before attempting the
+board write lock. A writer timeout therefore leaves closed evidence queryable
+with a pending `comment_id`, even if the card is reopened before retry. An open
+snapshot stays open even if the card closes before retry. If the initial read is
+unavailable, `status_at_block` is `unknown` (`missing` for an absent task); neither
+counts as a known post-close block. A retry never samples current status to fill
+unknown or absent historical evidence. The binding is committed before the comment;
+`comment_id` is stored after the board commit. Native `add_comment` and exact-body
+dedup execute inside one board write transaction. Re-firing after a lost receipt
+or concurrently cannot duplicate the comment. A reopened card does not erase
+its original post-close warning. No core schema or source is modified.
+
+Only a fully assessed same-turn rewrite with no failed claims records a second
+comment containing the block ID and the line `corrected in time`. A reentrant
+bypass, another turn, still-failing rewrite, extraction/check exception or timeout
+does not count. Retraction can legitimately produce no claims. As elsewhere in
+the gate, unverified-by-design claims are not failures: this is a gate acceptance
+receipt, not independent certification of the card's original summary. The
+single-block-per-turn rule is unchanged; a failed rewrite still passes through
+but leaves the warning unresolved. Correction intent is persisted before its
+comment and deduplicated the same way; `corrected_at` is set after board commit.
+
+`events()` retains the original rewrite-only receipt view for gate evaluation.
+`events(resolve_corrections=True)` and `metrics` use a **read-only projection**:
+existing rewrite receipts win; otherwise the earliest later same-profile card
+comment or completion/archive event resolves the block. The immutable block-time
+board path is used, never the caller's current board or current task status.
+Completion ownership comes from the event's same-task run; archive ownership
+requires its explicit actor payload (the archived run may belong to someone else).
+Missing actor/run evidence cannot be inferred from the current assignee.
+
+`metrics` reports `blocked_after_close` and `blocked_after_close_uncorrected`,
+including per-profile/window results. The window selects the original block time;
+correction state is current, not an as-of snapshot. Existing audit rows are
+backfilled **in memory on each read**, not rewritten or migrated on disk. No
+synthetic `corrected in time` comment is posted for later card actions. The
+reporting path never affects blocking, rewrite assessment or escalation.
+
+    hermes completion-gate metrics
+    hermes completion-gate corrections
+
+`corrections` emits one record per known post-close block with `block_id`, profile,
+task, `correction_kind` (`rewrite`, `comment`, `completion`, or null),
+`correction_id`, `corrected_at` (Unix seconds), and `lookup`. IDs refer respectively
+to gate `events`, board `task_comments`, or board `task_events`. Lookup is
+`not_needed` for stored rewrites, `available` for a successful board read, or
+`unavailable` for inaccessible/invalid board storage. Unavailable evidence stays
+uncorrected rather than silently producing a false zero. Journal failures raise.
+The original raw `block_card_audits.corrected_at IS NULL` query is now only a
+**rewrite-only** query; use these commands for the current uncorrected count.
+
+Per the action-based acceptance contract, any later same-profile comment counts;
+this does not certify its prose or the original claim. Other profiles and gate
+comments do not count. Board times have whole-second precision: actions in the
+block's same second cannot prove they followed it and are conservatively excluded.
+Historical blocks without a recorded closed audit binding remain out of scope.
+
+Card persistence gets one bounded second of audit time per sync (as error audit
+already can outlive the work clock); assessment remains on the original hook
+clock. If storage is locked/unavailable or the process is killed during this
+small persistence window, a sanitized log flags audit unavailability. The block
+is retained, never converted into delivery. A committed binding/receipt can be
+reconciled on re-fire; there is no scheduler or automatic historical backfill.
+No filesystem implementation can promise a card write while that DB is unavailable.
 
 ## Escalation and explicit advice markers
 

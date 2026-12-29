@@ -17,7 +17,7 @@ EVALUATED_ACTIONS = {"deliver", "block", "fail_open", "reentrant_pass", "gate_er
 
 logger = logging.getLogger(__name__)
 _evaluating = ContextVar("completion_gate_evaluating", default=False)
-_deadline = ContextVar("completion_gate_deadline", default=None)
+_deadline: ContextVar[float | None] = ContextVar("completion_gate_deadline", default=None)
 
 
 _BUSY_POLL_SECONDS = 0.005
@@ -188,6 +188,11 @@ class Gate:
             db.execute("BEGIN IMMEDIATE")
             if 'diagnostics' not in {r[1] for r in db.execute('PRAGMA table_info(events)')}:
                 db.execute("ALTER TABLE events ADD COLUMN diagnostics TEXT NOT NULL DEFAULT '{}'")
+            db.execute("""CREATE TABLE IF NOT EXISTS block_card_audits (
+                block_id INTEGER PRIMARY KEY, board_path TEXT NOT NULL,
+                status_at_block TEXT NOT NULL, comment_id INTEGER,
+                correction_event_id INTEGER, correction_comment_id INTEGER, corrected_at REAL
+            )""")
             db.commit()
             yield db
             db.commit()
@@ -209,11 +214,19 @@ class Gate:
                 self._append(db, profile, task_id, "", "advice_" + marker, [],
                              sum(r["action"] == "block" for r in history))
 
-    def events(self):
-        with self.connect() as db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id")]
+    def events(self, *, resolve_corrections=False):
+        if resolve_corrections:
+            from .correction_audit import events
+            rows = events(self.path)
+        else:
+            with self.connect() as db:
+                rows = [dict(r) for r in db.execute("""SELECT e.*,
+                    COALESCE(a.status_at_block IN ('done','blocked'),0) AS blocked_after_close,
+                    a.corrected_at AS post_close_corrected_at, a.comment_id AS post_close_comment_id
+                    FROM events e LEFT JOIN block_card_audits a ON a.block_id=e.id ORDER BY e.id""")]
         for row in rows:
-            if _deadline.get() is not None and time.monotonic() >= _deadline.get():
+            deadline = _deadline.get()
+            if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError()
             for key in ("claims", "reason_hashes", "escalation", "diagnostics"):
                 row[key] = json.loads(row[key])
@@ -222,7 +235,7 @@ class Gate:
     def metrics(self, since=None, until=None):
         since = float(since) if since is not None else None
         until = float(until) if until is not None else None
-        rows = [r for r in self.events()
+        rows = [r for r in self.events(resolve_corrections=True)
                 if (since is None or r["created"] >= since)
                 and (until is None or r["created"] < until)]
 
@@ -243,6 +256,9 @@ class Gate:
             return {"claims": len(claims), "unverified": unverified,
                     "unverified_rate": unverified / len(claims) if claims else 0.0,
                     "blocks": actions["block"],
+                    "blocked_after_close": sum(r["blocked_after_close"] for r in scoped),
+                    "blocked_after_close_uncorrected": sum(
+                        r["blocked_after_close"] and r["post_close_corrected_at"] is None for r in scoped),
                     "escalations": sum(bool(r["escalation"]) for r in scoped),
                     "evaluated_turns": evaluated, "action_counts": dict(actions),
                     "gate_errors": actions["gate_error"],
@@ -329,6 +345,19 @@ class Gate:
             _deadline.reset(clock_token)
             _evaluating.reset(token)
 
+    def _sync_card_block(self, block_id, correction_id=None, *, capture_status=False):
+        from .post_close import sync
+        # Like gate_error audit, persistence may use a bounded second after work.
+        # Failure never changes the already-reserved block to fail-open.
+        token = _deadline.set(time.monotonic() + 1)
+        try:
+            return sync(self, block_id, correction_id=correction_id, capture_status=capture_status)
+        except Exception as exc:
+            logger.warning("Completion gate card audit unavailable %s", failure(exc))
+            return False
+        finally:
+            _deadline.reset(token)
+
     def _evaluate(self, answer, profile, task, turn, already_blocked, can_continue, deadline=None):
         def ensure_time():
             if deadline is not None and time.monotonic() >= deadline:
@@ -337,12 +366,16 @@ class Gate:
         with self.connect() as db:
             history = self._history(db, profile, task)
             ensure_time()
-            if already_blocked or any(r["turn_id"] == turn and r["action"] == "block" for r in history):
+        turn_block = next((r for r in history if r["turn_id"] == turn and r["action"] == "block"), None)
+        needs_correction = turn_block is not None and self._sync_card_block(turn_block["id"])
+        if (already_blocked or turn_block is not None) and not needs_correction:
+            with self.connect() as db:
                 count = sum(r["action"] == "block" for r in in_window(history, self.settings))
                 event_id = self._append(db, profile, task, turn, "reentrant_pass", [], count)
                 self.last_outcome = outcome("reentrant_pass", (), count, event_id=event_id,
                                             history=history, turn=turn)
-                return None
+            return None
+        # Post-close rewrites are assessed for the audit, never blocked a second time.
         # No database lock is held during extraction or I/O.
         results, failures = [], []
         for claim in self.extract(answer):
@@ -424,7 +457,13 @@ class Gate:
         self.last_outcome = outcome(action, results, count, reason, evaluated_id,
                                     history=prior_rows, turn=turn)
         if action == "block":
+            self._sync_card_block(evaluated_id, capture_status=True)
             return {"action": "block", "message": "Completion evidence mismatch:\n" + "\n".join(
                 f"{claim['claim']} [{claim['artefact_ref']}]: {mismatch}" for _, claim, mismatch in failures
             ) + "\nReproduce/fix these artefacts or correct the claim. Do not retry unsafe operations."}
+        correction_passed = all(r["verdict"] == "reproduced" or
+                                (r["verdict"] == "unverified" and r["mismatch"] == "unverifiable_by_design")
+                                for r in results)
+        if turn_block is not None and needs_correction and action == "reentrant_pass" and correction_passed:
+            self._sync_card_block(turn_block["id"], correction_id=evaluated_id)
         return None
