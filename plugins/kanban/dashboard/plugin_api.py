@@ -666,13 +666,13 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
 
 
 def _restore_archive(conn, task_id: str, payload) -> bool:
-    """Restore is a distinct action, never a promotion plus a compensating block.
-    Accept the old dashboard's ready payload too, but never its target status."""
-    task = kanban_db.get_task(conn, task_id)
-    if payload.status != "unarchive" and not (task and task.status == "archived" and payload.status):
+    """Require explicit restore intent so a retried request cannot become an unblock."""
+    if payload.status != "unarchive":
+        task = kanban_db.get_task(conn, task_id)
+        if task and task.status == "archived" and payload.status:
+            raise ValueError(
+                "Archived cards require status='unarchive'; reload the dashboard and use Restore")
         return False
-    if payload.status not in ("ready", "unarchive"):
-        raise ValueError("Archived cards must be restored before changing status")
     if set(payload.model_dump(exclude_unset=True)) - {"status", "ids"}:
         raise ValueError("Restore cannot be combined with other edits")
     kanban_db.unarchive_task(conn, task_id, actor="dashboard", reason="Restore from dashboard")

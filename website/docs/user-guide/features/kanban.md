@@ -400,9 +400,11 @@ its descendants using the existing invalidation policy.
 
 Orchestrators with the `kanban` toolset can call `kanban_unarchive` with `task_id`
 and `reason`; task workers and delegated children cannot. The dashboard's
-**Restore** button uses the same operation. Older dashboards sending a Ready
-patch for an archived card also restore its original status, not Ready; restore
-cannot be combined with other edits.
+**Restore** button uses the same operation (`status: "unarchive"`). Older dashboards
+sending a Ready patch for an archived card are refused with reload guidance; retrying
+that legacy request cannot release a hold. A repeated explicit restore also refuses
+once the card is no longer archived. Restore cannot be combined with other edits;
+unblocking a restored hold remains a separate, deliberate action.
 
 New archive events contain the source-state snapshot. Older archives require
 retained, unambiguous lifecycle history; pruned or unknown history refuses

@@ -75,9 +75,9 @@ def _make_task(title="t"):
         conn.close()
 
 
-@pytest.mark.parametrize("status", ["ready", "unarchive"])
 @pytest.mark.parametrize("bulk", [False, True])
-def test_dashboard_restore_keeps_blocked_without_recurrence(client, status, bulk):
+def test_dashboard_restore_keeps_blocked_without_recurrence(client, bulk):
+    status = "unarchive"
     tid = _make_task()
     with kbc.connect() as conn:
         assert kb.block_task(conn, tid, reason="permission hold", kind="needs_input")
@@ -103,11 +103,77 @@ def test_dashboard_restore_keeps_blocked_without_recurrence(client, status, bulk
     with kbc.connect() as conn:
         kb.archive_task(conn, tid)
     response = client.patch(f"/api/plugins/kanban/tasks/{tid}",
-                            json={"status": "ready", "assignee": "another"})
+                            json={"status": "unarchive", "assignee": "another"})
     assert response.status_code == 409
     with kbc.connect() as conn:
         assert kb.get_task(conn, tid).status == "archived"
         assert kb.get_task(conn, tid).assignee == before.assignee
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+@pytest.mark.parametrize("status", ["ready", "unarchive"])
+def test_restore_replay_never_releases_hold(client, kanban_home, bulk, status):
+    from hermes_cli import kanban_db_dispatch as dispatch
+    from hermes_cli.profiles import get_profile_dir
+
+    # A real eligible owner makes the subsequent dispatch check discriminating.
+    owner_home = get_profile_dir("generalist")
+    owner_home.mkdir(parents=True, exist_ok=True)
+    (owner_home / "config.yaml").write_text("{}\n")
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="held", assignee="generalist")
+        assert kb.block_task(conn, tid, reason="permission hold", kind="needs_input")
+        before = kb.get_task(conn, tid)
+        assert kb.archive_task(conn, tid)
+
+    def request(action, *, ok):
+        if bulk:
+            response = client.post("/api/plugins/kanban/tasks/bulk",
+                                   json={"ids": [tid], "status": action})
+            assert response.status_code == 200
+            result = response.json()["results"][0]
+            assert result["ok"] is ok
+            return result.get("error", "")
+        response = client.patch(f"/api/plugins/kanban/tasks/{tid}", json={"status": action})
+        assert response.status_code == (200 if ok else 409)
+        return response.json().get("detail", "")
+
+    spawned = []
+    for attempt in range(2):
+        error = request(status, ok=status == "unarchive" and attempt == 0)
+        if status == "ready":
+            assert "reload" in error.lower() and "unarchive" in error
+        with kbc.connect() as conn:
+            dispatch.dispatch_once(conn, spawn_fn=lambda task, workspace: spawned.append(task.id))
+            assert not spawned
+            task = kb.get_task(conn, tid)
+            assert task.status == ("blocked" if status == "unarchive" else "archived")
+            assert (task.assignee, task.block_kind, task.block_recurrences) == (
+                before.assignee, before.block_kind, before.block_recurrences)
+            events = [e for e in kb.list_events(conn, tid) if e.kind == "unarchived"]
+            assert len(events) == (1 if status == "unarchive" else 0)
+
+    if status == "ready":
+        request("unarchive", ok=True)
+        request("unarchive", ok=False)
+    with kbc.connect() as conn:
+        assert kb._has_sticky_block(conn, tid)
+        dispatch.dispatch_once(conn, spawn_fn=lambda task, workspace: spawned.append(task.id))
+        assert not spawned
+        task = kb.get_task(conn, tid)
+        assert (task.status, task.assignee, task.block_kind, task.block_recurrences) == (
+            "blocked", before.assignee, before.block_kind, before.block_recurrences)
+        events = [e for e in kb.list_events(conn, tid) if e.kind == "unarchived"]
+        assert len(events) == 1
+        assert events[0].payload["actor"] == "dashboard"
+        assert events[0].payload["reason"] == "Restore from dashboard"
+
+    # A distinct, deliberate unblock still works; the same dispatcher can spawn it.
+    request("ready", ok=True)
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).status == "ready"
+        dispatch.dispatch_once(conn, spawn_fn=lambda task, workspace: spawned.append(task.id))
+        assert spawned == [tid]
 
 
 def test_patch_priority_fires_task_updated(client, captured_updates):
