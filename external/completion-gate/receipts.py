@@ -1054,6 +1054,9 @@ def _needs_input_cards(path, card_ids):
     """Existing live escalations count; unreadable board evidence grants no exemption."""
     try:
         with _open_readonly(path) as db:
+            # Pin all lookups to one snapshot: separate autocommit reads can
+            # combine escalations that never coexisted. Closing releases it.
+            db.execute("BEGIN")
             return {card for card in card_ids if db.execute(
                 "SELECT 1 FROM tasks WHERE id=? AND status='blocked' AND block_kind='needs_input'",
                 (card,),

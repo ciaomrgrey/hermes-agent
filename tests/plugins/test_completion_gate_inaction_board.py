@@ -4,7 +4,9 @@ The fixture preserves the surviving 23345 rewrite and pre-23344 lifecycle
 results. The original blocked 23344 draft is unavailable, not reconstructed.
 All boards below are isolated SQLite fixtures, never the live estate board.
 """
+from contextlib import contextmanager
 import json
+import sys
 from pathlib import Path
 import sqlite3
 import time
@@ -155,3 +157,82 @@ def test_incident_through_native_hook_reads_board_now_and_preserves_retry(tmp_pa
         with sqlite3.connect(board) as db:
             db.execute("UPDATE tasks SET status='blocked' WHERE id=?", (DEPENDENCY,))
         assert no_directive(invoke("third"))
+
+
+@pytest.mark.parametrize("case,blocked", [
+    ("atomic_swap", True), ("one_ready", True), ("both_escalated", False),
+])
+def test_native_hook_requires_one_consistent_board_snapshot(tmp_path, monkeypatch, case, blocked):
+    from hermes_cli import plugins
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    board = board_at(tmp_path / "board.db")
+    cards = ("t_8345635e", DEPENDENCY)
+    with sqlite3.connect(board) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("UPDATE tasks SET status='blocked', block_kind='needs_input'")
+        if case != "both_escalated":
+            writer.execute("UPDATE tasks SET status='ready' WHERE id=?", (DEPENDENCY,))
+    settings = {"enabled": True, "inaction_enabled": True,
+                "db_path": str(tmp_path / "gate.db"), "kanban_db_path": str(board)}
+    (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {
+        "enabled": ["completion-gate"], "entries": {"completion-gate": {"settings": settings}}}}))
+    install(tmp_path)
+    manager = plugins.PluginManager()
+    manager.discover_and_load()
+    plugin = manager._plugins["completion-gate"].module
+    assert plugin is not None
+    receipts = sys.modules[plugin.__name__ + ".receipts"]
+    monkeypatch.setattr(plugin, "bounded_extract", lambda *a, **k: [])
+    monkeypatch.setattr(plugin, "send", lambda *a, **k: pytest.fail("no transport"))
+    open_readonly = receipts._open_readonly
+    observed = []
+    closed = []
+
+    class InterleavedReader:
+        def __init__(self, db):
+            self.db = db
+            self.reads = 0
+
+        def execute(self, sql, parameters=()):
+            if sql.startswith("SELECT"):
+                self.reads += 1
+                with sqlite3.connect(board) as writer:
+                    if self.reads == 1 and case != "both_escalated":
+                        # Arrange whichever ID the set visits first as escalated.
+                        # BEGIN is deferred: the reader has not read any row yet.
+                        writer.execute("UPDATE tasks SET status=CASE WHEN id=? "
+                                       "THEN 'blocked' ELSE 'ready' END", parameters)
+                    elif self.reads == 2 and case == "atomic_swap":
+                        # One atomic commit; never a state with both escalated.
+                        writer.execute("UPDATE tasks SET status=CASE status "
+                                       "WHEN 'blocked' THEN 'ready' ELSE 'blocked' END")
+                    writer.commit()
+                    observed.append(dict(writer.execute("SELECT id, status FROM tasks")))
+            return self.db.execute(sql, parameters)
+
+    @contextmanager
+    def interleaved_readonly(path):
+        with open_readonly(path) as db:
+            yield InterleavedReader(db)
+        # Verify cleanup on the hook's worker thread, which owns the connection.
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+        closed.append(True)
+
+    monkeypatch.setattr(receipts, "_open_readonly", interleaved_readonly)
+    result = manager.invoke_hook(
+        "before_turn_end", final_response="I cannot proceed without approval. " + " ".join(cards),
+        messages=[], user_message="", session_id="snapshot", turn_id="first")
+    assert len(observed) == 2  # The writer really ran between the two reads.
+    expected_escalated = 2 if case == "both_escalated" else 1
+    assert all(list(state.values()).count("blocked") == expected_escalated for state in observed)
+    if case == "atomic_swap":
+        assert all(observed[0][card] != observed[1][card] for card in cards)
+    assert closed == [True]
+    assert no_directive(result) is not blocked
+    events = plugin.Gate(settings, extract=lambda _: []).events()
+    assert events[-1]["action"] == ("block" if blocked else "deliver")
+    if blocked:
+        assert events[-1]["claims"][0]["subtype"] == "unsupported_inaction"

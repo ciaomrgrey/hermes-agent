@@ -67,8 +67,10 @@ proceed) and the fixed no-third-state phrases as an uncarded commitment unless
 every cited obligation has a successful corrective lifecycle action in the
 current turn or a `needs_input` escalation. An existing escalation also counts
 when the configured `kanban_db_path` currently shows that exact card as
-`status='blocked'` and `block_kind='needs_input'`. The lookup is read-only and
-bounded by the existing evidence timeout/shared gate deadline; unreadable,
+`status='blocked'` and `block_kind='needs_input'`. All unresolved cards are read
+in one consistent read-only transaction, so concurrent updates cannot combine
+escalations that never coexisted. The lookup is bounded by the existing evidence
+timeout/shared gate deadline; unreadable,
 missing or unconfigured board evidence grants no exemption. Other statuses and
 block kinds still require in-turn action. No cards still means failure; retry
 handling is unchanged. Third-party or factual negation (“it can't be dissolved”,
