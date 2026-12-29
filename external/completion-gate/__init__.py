@@ -81,7 +81,8 @@ def register(ctx):
                 if settings["inaction_enabled"] is True:
                     remaining()
                     assessment = receipts.assess_inaction(
-                        final_response, messages or (), user_message=user_message or "")
+                        final_response, messages or (), user_message=user_message or "",
+                        kanban_db_path=settings["kanban_db_path"])
                     remaining()
                     if assessment:
                         assessments.append(({

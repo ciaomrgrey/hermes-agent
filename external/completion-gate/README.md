@@ -63,11 +63,17 @@ coverage, but the unrestricted model tool stays unregistered.
 
 `inaction_enabled` treats FIRST-PERSON inaction about an obligation (“I did not /
 could not / can't / won't” + an action verb such as send, fix, finish, restart,
-proceed) and the fixed no-third-state phrases as an uncarded
-commitment. Third-party or factual negation (“it can't be dissolved”, “the backup
-didn't run”, “agents can't restart the Mac”) and first-person perception (“I can't
-see/measure”) are status, not inaction, and never fire unless the current turn records a successful corrective lifecycle
-action bound to the named obligation, or a `needs_input` escalation. Its repair is:
+proceed) and the fixed no-third-state phrases as an uncarded commitment unless
+every cited obligation has a successful corrective lifecycle action in the
+current turn or a `needs_input` escalation. An existing escalation also counts
+when the configured `kanban_db_path` currently shows that exact card as
+`status='blocked'` and `block_kind='needs_input'`. The lookup is read-only and
+bounded by the existing evidence timeout/shared gate deadline; unreadable,
+missing or unconfigured board evidence grants no exemption. Other statuses and
+block kinds still require in-turn action. No cards still means failure; retry
+handling is unchanged. Third-party or factual negation (“it can't be dissolved”,
+“the backup didn't run”, “agents can't restart the Mac”) and first-person
+perception (“I can't see/measure”) are status, not inaction. Its repair is:
 “Take the action or escalate to
 Lars — no third state.” Both classes reuse the existing reentrancy, reason dedup,
 single repair bound and escalation ceiling. Metrics add subtype counts without

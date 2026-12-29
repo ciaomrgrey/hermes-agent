@@ -1050,8 +1050,22 @@ def inaction_match(text):
     return None
 
 
-def assess_inaction(final_response, messages, *, user_message=""):
-    """Reject self-reported inaction unless this turn acted or opened needs_input."""
+def _needs_input_cards(path, card_ids):
+    """Existing live escalations count; unreadable board evidence grants no exemption."""
+    try:
+        with _open_readonly(path) as db:
+            return {card for card in card_ids if db.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND status='blocked' AND block_kind='needs_input'",
+                (card,),
+            ).fetchone() is not None}
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        # Preserve the gate's shared deadline, including an interrupted query.
+        _check_deadline()
+        return set()
+
+
+def assess_inaction(final_response, messages, *, user_message="", kanban_db_path=""):
+    """Require in-turn action or a current needs_input escalation for each card."""
     if not isinstance(final_response, str) or not inaction_match(final_response):
         return None
     response_cards = set(_CARD.findall(final_response))
@@ -1077,6 +1091,9 @@ def assess_inaction(final_response, messages, *, user_message=""):
             continue
         if name != "kanban_block" or result.get("block_kind") == "needs_input":
             resolved_cards.update(matching_cards)
+    unresolved = obligation_cards - resolved_cards
+    if unresolved:
+        resolved_cards.update(_needs_input_cards(kanban_db_path, unresolved))
     if obligation_cards <= resolved_cards:
         return None
     return {
