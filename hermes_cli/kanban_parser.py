@@ -354,6 +354,10 @@ _SPECS = [
         _arg("--dry-run", action="store_true", help="Validate the promotion without mutating state"),
         _arg("--json", dest="json", action="store_true", help="Emit machine-readable JSON result"),
     ], help="Manually move one or more todo/blocked tasks to ready (recovery path)"),
+    _cmd("unarchive", [
+        _arg("task_id", help="Archived task id to restore"),
+        _arg("--reason", required=True, help="Why this archive is being undone"),
+    ], help="Restore the exact pre-archive status and ownership, without unblocking"),
     _cmd("archive", [
         _arg("task_ids", nargs="*", help="Task ids to archive (default mode)"),
         _arg("--rm", dest="purge_ids", nargs="+",

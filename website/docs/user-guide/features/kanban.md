@@ -30,7 +30,7 @@ checkpoint; their iteration warning remains opt-in.
 
 The board has two front doors, both backed by the same `~/.hermes/kanban.db`:
 
-- **Agents drive the board through a dedicated `kanban_*` toolset** — `kanban_show`, `kanban_list`, `kanban_complete`, `kanban_request_review`, `kanban_request_changes`, `kanban_block`, `kanban_heartbeat`, `kanban_comment`, `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_create`, `kanban_link`, `kanban_unblock`, `kanban_unlink`, `kanban_promote`, `kanban_archive`. The dispatcher spawns each worker with these tools already in its schema; orchestrator profiles can also enable the `kanban` toolset explicitly. The model reads and routes tasks by calling tools directly, *not* by shelling out to `hermes kanban`. See [How workers interact with the board](#how-workers-interact-with-the-board) below.
+- **Agents drive the board through a dedicated `kanban_*` toolset** — `kanban_show`, `kanban_list`, `kanban_complete`, `kanban_request_review`, `kanban_request_changes`, `kanban_block`, `kanban_heartbeat`, `kanban_comment`, `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_create`, `kanban_link`, `kanban_unblock`, `kanban_unlink`, `kanban_promote`, `kanban_archive`, `kanban_unarchive`. The dispatcher spawns each worker with these tools already in its schema; orchestrator profiles can also enable the `kanban` toolset explicitly. The model reads and routes tasks by calling tools directly, *not* by shelling out to `hermes kanban`. See [How workers interact with the board](#how-workers-interact-with-the-board) below.
 - **You (and scripts, and cron) drive the board through `hermes kanban …`** on the CLI, `/kanban …` as a slash command, or the dashboard. These are for humans and automation — the places without a tool-calling model behind them.
 
 Both surfaces route through the same `kanban_db` layer, so reads see a consistent view and writes can't drift. The rest of this page shows CLI examples because they're easy to copy-paste, but every CLI verb has a tool-call equivalent the model uses.
@@ -384,6 +384,32 @@ hermes kanban create "nightly ops review" \
     --idempotency-key "nightly-ops-$(date -u +%Y-%m-%d)" \
     --json
 ```
+
+### Undo an archive
+
+```bash
+hermes kanban unarchive t_abc --reason "Archived by mistake; preserve the owner hold"
+```
+
+Restoration returns the card directly to its pre-archive status, block kind,
+recurrence count and assignee. A blocked card remains sticky and cannot dispatch;
+there is no intermediate Ready state and no extra block recurrence. The
+`unarchived` audit event records the caller and reason. The card's comments,
+attachments and runs are not rewritten. Reopening a nonterminal parent re-gates
+its descendants using the existing invalidation policy.
+
+Orchestrators with the `kanban` toolset can call `kanban_unarchive` with `task_id`
+and `reason`; task workers and delegated children cannot. The dashboard's
+**Restore** button uses the same operation. Older dashboards sending a Ready
+patch for an archived card also restore its original status, not Ready; restore
+cannot be combined with other edits.
+
+New archive events contain the source-state snapshot. Older archives require
+retained, unambiguous lifecycle history; pruned or unknown history refuses
+without changing the card. A source that was running also refuses: archive
+already terminated its worker and closed the run, which restoration cannot
+resurrect. Archive's worker termination, descendant promotion, and workspace
+cleanup are unchanged; restoration does not recreate a deleted workspace.
 
 ### Bulk CLI verbs
 

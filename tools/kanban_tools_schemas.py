@@ -567,6 +567,19 @@ KANBAN_PROMOTE_SCHEMA = _schema(
     ["task_id"],
 )
 
+KANBAN_UNARCHIVE_SCHEMA = _schema(
+    "kanban_unarchive",
+    ("Undo an archive, restoring its previous status, block counters and assignee. "
+     "A blocked card stays blocked; this does not unblock or promote it. "
+     "Refuses missing/ambiguous history or a terminated running source. "
+     "Orchestrator-only; delegated children and task workers cannot use it."),
+    {
+        "task_id": _prop("string", "Archived task id to restore."),
+        "reason": _prop("string", "Why the archive is being undone (recorded in history)."),
+    },
+    ["task_id", "reason"],
+)
+
 KANBAN_ARCHIVE_SCHEMA = _schema(
     "kanban_archive",
     (

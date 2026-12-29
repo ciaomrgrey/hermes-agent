@@ -4835,8 +4835,10 @@
       h("div", { className: "hermes-kanban-actions" },
         specifyButton,
         decomposeButton,
-        b("→ triage",  { status: "triage" },   task.status !== "triage"),
-        b("→ ready",   { status: "ready" },    task.status !== "ready"),
+        b("→ triage",  { status: "triage" },   task.status !== "triage" && task.status !== "archived"),
+        task.status === "archived"
+          ? b(tx(t, "restore", "Restore"), { status: "unarchive" }, true)
+          : b("→ ready", { status: "ready" }, task.status !== "ready"),
         // No direct → running button: /tasks/:id PATCH rejects status=running
         // with 400 (issue #19535). Tasks enter running only through the
         // dispatcher's claim_task path, which atomically creates the run row,

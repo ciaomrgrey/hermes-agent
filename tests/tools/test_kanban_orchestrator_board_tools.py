@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-_NEW_TOOLS = ("kanban_archive", "kanban_promote", "kanban_unlink")
+_NEW_TOOLS = ("kanban_archive", "kanban_unarchive", "kanban_promote", "kanban_unlink")
 
 
 @pytest.fixture
@@ -37,8 +37,7 @@ def board(monkeypatch, tmp_path):
 
 def _call(name, args):
     from tools import kanban_tools as kt
-    handler = {"kanban_archive": kt._handle_archive, "kanban_promote": kt._handle_promote,
-               "kanban_unlink": kt._handle_unlink}[name]
+    handler = getattr(kt, "_handle_" + name.removeprefix("kanban_"))
     return json.loads(handler(args))
 
 
@@ -70,6 +69,7 @@ def test_gate_off_for_task_worker_and_on_for_orchestrator(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("name,args", [
     ("kanban_archive", {"task_id": "X", "reason": "withdrawn"}),
+    ("kanban_unarchive", {"task_id": "X", "reason": "restore"}),
     ("kanban_promote", {"task_id": "X"}),
     ("kanban_unlink", {"parent_id": "P", "child_id": "X"}),
 ])
@@ -87,6 +87,7 @@ def test_worker_is_refused_at_runtime_and_nothing_changes(board, monkeypatch, na
 
 @pytest.mark.parametrize("name,args", [
     ("kanban_archive", {"task_id": "t_x", "reason": "r"}),
+    ("kanban_unarchive", {"task_id": "t_x", "reason": "r"}),
     ("kanban_promote", {"task_id": "t_x"}),
     ("kanban_unlink", {"parent_id": "a", "child_id": "b"}),
 ])
@@ -96,6 +97,29 @@ def test_delegate_child_is_refused(board, monkeypatch, name, args):
                         lambda pred, default: pred == "is_delegated_child_process_context" or default)
     out = _call(name, args)
     assert "delegate_task child" in out.get("error", "")
+
+
+def test_unarchive_registry_restores_hold_and_validates_reason(board, monkeypatch):
+    from tools import kanban_tools as kt
+    from tools.registry import registry
+
+    kb, conn = board
+    tid = kb.create_task(conn, title="held", assignee="generalist")
+    kb.block_task(conn, tid, reason="attended gate", kind="needs_input")
+    kb.archive_task(conn, tid)
+    from model_tools import get_tool_definitions, _clear_tool_defs_cache
+    _clear_tool_defs_cache()
+    schemas = get_tool_definitions(enabled_toolsets=["kanban"], quiet_mode=True)
+    assert "kanban_unarchive" in {s["function"]["name"] for s in schemas}
+    handler = registry._tools["kanban_unarchive"].handler
+    assert "reason is required" in json.loads(handler({"task_id": tid, "reason": " "}))["error"]
+    result = json.loads(handler({"task_id": tid, "reason": "restore owner hold"}))
+    assert result == {"ok": True, "task_id": tid, "status": "blocked"}
+    event = _events(kb, conn, tid, "unarchived")[-1]
+    assert event.payload["actor"] == "orchestrator"
+    assert kb.get_task(conn, tid).assignee == "generalist"
+    assert kb.get_task(conn, tid).block_recurrences == 1
+    assert "not archived" in json.loads(handler({"task_id": tid, "reason": "again"}))["error"]
 
 
 # --- kanban_archive ---------------------------------------------------------
@@ -204,7 +228,8 @@ def test_archive_event_carries_reason_and_actor(board):
     tid = kb.create_task(conn, title="t", assignee="w")
     assert _call("kanban_archive", {"task_id": tid, "reason": "dup of t_y"})["ok"] is True
     (ev,) = _events(kb, conn, tid, "archived")
-    assert ev.payload == {"reason": "dup of t_y", "actor": "orchestrator"}
+    assert ev.payload["reason"] == "dup of t_y"
+    assert ev.payload["actor"] == "orchestrator"
 
 
 def test_archive_task_default_behaviour_unchanged(board, monkeypatch):
@@ -219,7 +244,7 @@ def test_archive_task_default_behaviour_unchanged(board, monkeypatch):
     assert kb.archive_task(conn, tid) is True
     assert kb.get_task(conn, tid).status == "archived"
     (ev,) = _events(kb, conn, tid, "archived")
-    assert ev.payload is None
+    assert "reason" not in (ev.payload or {}) and "actor" not in (ev.payload or {})
 
 
 # --- kanban_promote ---------------------------------------------------------

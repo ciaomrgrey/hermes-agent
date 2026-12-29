@@ -20,7 +20,7 @@ from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from tools.kanban_tools_schemas import (
-    KANBAN_ARCHIVE_SCHEMA, KANBAN_ATTACH_SCHEMA,
+    KANBAN_ARCHIVE_SCHEMA, KANBAN_UNARCHIVE_SCHEMA, KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
     KANBAN_LIST_SCHEMA, KANBAN_PROMOTE_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
@@ -99,7 +99,7 @@ def _check_kanban_mode() -> bool:
 
 @no_cache_check_fn
 def _check_kanban_orchestrator_mode() -> bool:
-    """Board-routing tools (kanban_list/unblock/archive/promote/unlink): hidden from task workers."""
+    """Board-routing tools (list/unblock/archive/unarchive/promote/unlink): hidden from task workers."""
     return _visible(to_env_worker=False)
 
 
@@ -1188,6 +1188,16 @@ def _orchestrator_mutation(tool_name: str) -> None:
     _require_orchestrator_tool(tool_name)
 
 
+@_kanban_handler("kanban_unarchive")
+def _handle_unarchive(args: dict, **kw) -> str:
+    _orchestrator_mutation("kanban_unarchive")
+    tid = str(_require_text(args, "task_id")).strip()
+    reason = _redact(_require_text(args, "reason", "reason is required")).strip()
+    with _board(args.get("board")) as (kb, conn):
+        kb.unarchive_task(conn, tid, actor=_persisted_identity(), reason=reason)
+        return _ok(task_id=tid, status=kb.get_task(conn, tid).status)
+
+
 @_kanban_handler("kanban_archive")
 def _handle_archive(args: dict, **kw) -> str:
     """Archive a withdrawn/obsolete card, recording why as a comment. Refused
@@ -1269,7 +1279,7 @@ def _handle_unlink(args: dict, **kw) -> str:
 
 # Board-routing tools: hidden from (and refused for) dispatcher-spawned task workers.
 _ORCHESTRATOR_TOOLS = frozenset({
-    "kanban_list", "kanban_unblock", "kanban_archive", "kanban_promote", "kanban_unlink"})
+    "kanban_list", "kanban_unblock", "kanban_archive", "kanban_unarchive", "kanban_promote", "kanban_unlink"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
@@ -1287,7 +1297,8 @@ _TOOLS = (
     ("kanban_link", KANBAN_LINK_SCHEMA, _handle_link, "🔗"),
     ("kanban_unlink", KANBAN_UNLINK_SCHEMA, _handle_unlink, "✂"),
     ("kanban_promote", KANBAN_PROMOTE_SCHEMA, _handle_promote, "⏫"),
-    ("kanban_archive", KANBAN_ARCHIVE_SCHEMA, _handle_archive, "🗄"))
+    ("kanban_archive", KANBAN_ARCHIVE_SCHEMA, _handle_archive, "🗄"),
+    ("kanban_unarchive", KANBAN_UNARCHIVE_SCHEMA, _handle_unarchive, "↩"))
 
 for _name, _sch, _handler, _emoji in _TOOLS:
     _gate = _check_kanban_orchestrator_mode if _name in _ORCHESTRATOR_TOOLS else _check_kanban_mode

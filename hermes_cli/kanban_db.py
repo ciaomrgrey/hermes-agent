@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from toolsets import get_toolset_names
+from hermes_cli.kanban_db_archive import unarchive_task  # noqa: F401 (public DB API)
 
 _log = logging.getLogger(__name__)
 
@@ -2079,7 +2080,7 @@ def _synthesize_ended_run(
 # --- Dependency resolution (todo -> ready) ---
 
 def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
-    """True when the newest ``blocked``/``unblocked``/``gave_up`` event says the
+    """True when the newest block/unblock/restore event (or a sticky breaker) says the
     block must wait for an operator: an explicit ``kanban_block`` (#28712), or a
     breaker trip ``_record_task_failure`` stamped ``sticky`` — the clean-exit
     protocol-violation budget or a systemic same-error wave. Those trip on a
@@ -2091,11 +2092,13 @@ def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
     releases it; a task with no such event at all (direct DB edit) auto-recovers.
     """
     row = conn.execute(
-        "SELECT kind FROM task_events "
-        "WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
+        "SELECT kind, payload FROM task_events "
+        "WHERE task_id = ? AND kind IN ('blocked', 'unblocked', 'unarchived') "
         "ORDER BY id DESC LIMIT 1", (task_id,),
     ).fetchone()
-    if row and row["kind"] == "blocked":
+    if row and (row["kind"] == "blocked" or (
+        row["kind"] == "unarchived" and _json_dict(row["payload"]).get("status") == "blocked"
+    )):
         return True
     trip = conn.execute(
         "SELECT payload FROM task_events "
@@ -3969,7 +3972,8 @@ def archive_task(
     """
     with write_txn(conn):
         row = conn.execute(
-            "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",
+            "SELECT status, claim_lock, worker_pid, worker_started_at, "
+            "block_kind, block_recurrences, assignee FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
         if not row:
@@ -3990,9 +3994,11 @@ def archive_task(
             conn, task_id, outcome="reclaimed", status="reclaimed",
             summary="task archived with run still active",
         )
-        payload = None
+        payload: dict[str, Any] = {"previous_state": {
+            key: row[key] for key in ("status", "block_kind", "block_recurrences", "assignee")
+        }}
         if reason:
-            payload = {"reason": reason, "actor": actor}
+            payload.update(reason=reason, actor=actor)
             add_comment(conn, task_id, actor or "kanban", f"Archived: {reason}")
         _append_event(conn, task_id, "archived", payload, run_id=run_id)
     if was_running:

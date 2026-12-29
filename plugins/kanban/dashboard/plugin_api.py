@@ -665,10 +665,27 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
         conn, task_id, [f for f in ("title", "body") if getattr(payload, f) is not None], board=board)
 
 
+def _restore_archive(conn, task_id: str, payload) -> bool:
+    """Restore is a distinct action, never a promotion plus a compensating block.
+    Accept the old dashboard's ready payload too, but never its target status."""
+    task = kanban_db.get_task(conn, task_id)
+    if payload.status != "unarchive" and not (task and task.status == "archived" and payload.status):
+        return False
+    if payload.status not in ("ready", "unarchive"):
+        raise ValueError("Archived cards must be restored before changing status")
+    if set(payload.model_dump(exclude_unset=True)) - {"status", "ids"}:
+        raise ValueError("Restore cannot be combined with other edits")
+    kanban_db.unarchive_task(conn, task_id, actor="dashboard", reason="Restore from dashboard")
+    return True
+
+
 @router.patch("/tasks/{task_id}")
 def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
+        with _map_errors(409, ValueError):
+            if _restore_archive(conn, task_id, payload):
+                return {"task": _task_dict(kanban_db.get_task(conn, task_id))}
         # For a combined assignee+review patch, request_review must capture the
         # current implementer before the task is routed to the reviewer.
         review_assignee_deferred = payload.status == "review" and payload.assignee is not None
@@ -725,6 +742,8 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
             (task_id,)).fetchone()
         if prev is None:
             return False
+        if prev["status"] == "archived":
+            raise ValueError("Archived cards must use restore, not a direct status change")
         if prev["status"] == "running" and new_status == "ready":
             resume_status = kanban_db._retry_status_for_run(conn, task_id, prev["current_run_id"])
             if resume_status == "review":
@@ -804,6 +823,8 @@ def delete_link(parent_id: str = Query(...), child_id: str = Query(...), board: 
 def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str], entry: dict) -> None:
     """Apply the bulk patch to one task, recording refusals in ``entry`` without aborting the
     remaining ops — except a rejected status verb (``_StatusRejected`` propagates)."""
+    if _restore_archive(conn, tid, payload):
+        return
     if payload.archive and not kanban_db.archive_task(conn, tid):
         entry.update(ok=False, error="archive refused")
     if payload.status is not None and not payload.archive:

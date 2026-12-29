@@ -75,6 +75,41 @@ def _make_task(title="t"):
         conn.close()
 
 
+@pytest.mark.parametrize("status", ["ready", "unarchive"])
+@pytest.mark.parametrize("bulk", [False, True])
+def test_dashboard_restore_keeps_blocked_without_recurrence(client, status, bulk):
+    tid = _make_task()
+    with kbc.connect() as conn:
+        assert kb.block_task(conn, tid, reason="permission hold", kind="needs_input")
+        assert kb.archive_task(conn, tid)
+        before = kb.get_task(conn, tid)
+    if bulk:
+        response = client.post("/api/plugins/kanban/tasks/bulk", json={"ids": [tid], "status": status})
+        assert response.json()["results"][0]["ok"]
+    else:
+        response = client.patch(f"/api/plugins/kanban/tasks/{tid}", json={"status": status})
+    assert response.status_code == 200
+    with kbc.connect() as conn:
+        after = kb.get_task(conn, tid)
+        assert after.status == "blocked"
+        assert (after.assignee, after.block_kind, after.block_recurrences) == (
+            before.assignee, before.block_kind, before.block_recurrences)
+        assert kb.recompute_ready(conn) == 0
+        event = [e for e in kb.list_events(conn, tid) if e.kind == "unarchived"][-1]
+        assert event.payload["actor"] == "dashboard"
+    # Explicit restore on a live card refuses; mixed edits cannot alter ownership.
+    response = client.patch(f"/api/plugins/kanban/tasks/{tid}", json={"status": "unarchive"})
+    assert response.status_code == 409
+    with kbc.connect() as conn:
+        kb.archive_task(conn, tid)
+    response = client.patch(f"/api/plugins/kanban/tasks/{tid}",
+                            json={"status": "ready", "assignee": "another"})
+    assert response.status_code == 409
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).status == "archived"
+        assert kb.get_task(conn, tid).assignee == before.assignee
+
+
 def test_patch_priority_fires_task_updated(client, captured_updates):
     tid = _make_task()
     captured_updates.clear()
