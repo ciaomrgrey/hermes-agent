@@ -77,6 +77,7 @@ def add_notify_sub(
     notifier_profile: Optional[str] = None,
     delivery_mode: Optional[str] = None,
     delivery_metadata: Optional[Mapping[str, Any]] = None,
+    after_event_id: Optional[int] = None,
 ) -> None:
     """Register a gateway source wanting terminal-state notifications for
     ``task_id``; idempotent on (task, platform, chat, thread).
@@ -90,7 +91,12 @@ def add_notify_sub(
     into an existing row so re-subscribing never discards them. New subs start
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
+    ``after_event_id`` instead starts a NEW subscription at a caller-captured
+    event boundary, preserving events committed while registration was pending.
+    It never rewinds an existing subscription's cursor.
     """
+    if after_event_id is not None and (type(after_event_id) is not int or after_event_id < 0):
+        raise ValueError("after_event_id must be a non-negative integer")
     valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
     # api_server is stateless: the adapter has no send(), the wake self-post IS
     # the delivery. A plain 'notify' default would leave those subs with no
@@ -114,11 +120,11 @@ def add_notify_sub(
                  chat_type, notifier_profile, delivery_mode, delivery_metadata,
                  created_at, last_event_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
+                    COALESCE(?, (SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
             """,
             (
                 *key, user_id, user_id_alt, chat_type or "dm", notifier_profile,
-                insert_mode, metadata_json, int(time.time()), task_id,
+                insert_mode, metadata_json, int(time.time()), after_event_id, task_id,
             ),
         )
         # chat_type / delivery_mode are last-write-wins; delivery metadata

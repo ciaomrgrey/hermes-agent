@@ -71,6 +71,22 @@ def worker_env(monkeypatch, tmp_path):
     return tid
 
 
+def test_create_reports_event_boundary_without_replaying_idempotent_history(worker_env):
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    args = {"title": "Immediate stop", "assignee": "test-worker",
+            "initial_status": "blocked", "idempotency_key": "filing-boundary"}
+    first = json.loads(kt._handle_create(args))
+    assert first["ok"] is True
+    with kbc.connect() as conn:
+        events = kb.list_events(conn, first["task_id"])
+    assert all(e.id > first["notify_after_event_id"] for e in events)
+    assert any(e.kind == "blocked" for e in events)
+    again = json.loads(kt._handle_create(args))
+    assert again["task_id"] == first["task_id"]
+    assert all(e.id <= again["notify_after_event_id"] for e in events)
+
+
 def test_show_defaults_to_env_task_id(worker_env):
     from tools import kanban_tools as kt
     out = kt._handle_show({})

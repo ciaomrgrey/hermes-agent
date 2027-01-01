@@ -1055,6 +1055,12 @@ def _handle_create(args: dict, **kw) -> str:
         if project_id is None and workspace_kind is None and workspace_path is None:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
+        # A post-result subscriber must not skip an initial block or a worker
+        # stop committed before its registration. Capture the boundary before
+        # create (including idempotent refiles), not the latest event afterward.
+        notify_after_event_id = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM task_events"
+        ).fetchone()[0]
         new_tid = kb.create_task(
             conn, title=str(title).strip(), body=args.get("body"), assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
@@ -1076,6 +1082,7 @@ def _handle_create(args: dict, **kw) -> str:
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
         return _ok(task_id=new_tid, **landed, **gate,
+                   notify_after_event_id=notify_after_event_id,
                    subscribed=_maybe_auto_subscribe(conn, new_tid))
 
 
