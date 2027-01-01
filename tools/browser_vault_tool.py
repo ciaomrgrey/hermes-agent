@@ -274,14 +274,14 @@ def browser_vault_unlock(backend_name: str, task_id: Optional[str] = None) -> st
         return json.dumps({"success": False, "error": f"No unlockable vault backend named {backend_name!r}."})
     if backend.is_unlocked():
         return json.dumps({"success": True, "backend": backend.name, "already_unlocked": True})
-    presentation = _human_presentation(task_id)
-    if not can_prompt_here():
-        return json.dumps({"success": False, "error_type": "unlock_unavailable", "presentation": presentation,
+    prompt = get_unlock_prompt_callback()
+    if prompt is None or not can_prompt_here():
+        return json.dumps({"success": False, "error_type": "unlock_unavailable",
                            "error": (f"{backend.display_name} is locked and this session cannot prompt for the "
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
-    prompt = get_unlock_prompt_callback()
-    master = prompt(backend.name, backend.display_name) if prompt else ""
+    _human_presentation(task_id)
+    master = prompt(backend.name, backend.display_name)
     if not master:
         return json.dumps({"success": False, "error_type": "unlock_cancelled",
                            "error": f"The user declined to unlock {backend.display_name}."})
@@ -308,13 +308,13 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     if not origin:
         return json.dumps({"success": False, "error": "Open the site's login page first; the login is saved for that page's origin."})
     prompt = get_save_login_prompt_callback()
-    presentation = _human_presentation(effective_task_id)
     if prompt is None or not can_prompt_here():
-        return json.dumps({"success": False, "error_type": "prompt_unavailable", "presentation": presentation,
+        return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"This session cannot ask the user for a login (headless/cron/API). Tell them to run "
                                      f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
     site = label.strip() or host
+    _human_presentation(effective_task_id)
     answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
     if not answer or not answer.get("password") or not answer.get("identifier"):
         return json.dumps({"success": False, "error_type": "save_declined",
@@ -363,7 +363,7 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
         raw_controls = _parse_json_result(raw_controls)
     otp_controls = classify_otp_controls([LoginControl.from_dict(r) for r in (raw_controls or []) if isinstance(r, dict)])
     if not otp_controls:
-        return json.dumps({"success": False, "error_type": "no_code_field", "presentation": _human_presentation(effective_task_id),
+        return json.dumps({"success": False, "error_type": "no_code_field",
                            "error": ("No one-time-code field on the current page. If the site wants a passkey, hardware key or "
                                      "an approval tap in an app, tell the user to complete it on their device and wait for the page to move on.")})
 
@@ -378,12 +378,12 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
         if code:
             source = backend.name
     if not code:
-        presentation = _human_presentation(effective_task_id)
         prompt = get_code_prompt_callback()
         if prompt is None or not can_prompt_here():
-            return json.dumps({"success": False, "error_type": "prompt_unavailable", "presentation": presentation,
+            return json.dumps({"success": False, "error_type": "prompt_unavailable",
                                "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                          "Save an authenticator key for this login so codes can be generated automatically.")})
+        _human_presentation(effective_task_id)
         code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
         if not code:
             return json.dumps({"success": False, "error_type": "code_declined",
@@ -437,13 +437,12 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
     try:
         meta = backend.get_meta(handle) if backend is not None else None
     except UnlockRequired:
-        return json.dumps({"success": False, "error_type": "unlock_required", "presentation": _human_presentation(effective_task_id),
+        return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault_unlock."})
     if meta is None:
         return json.dumps(
             {
                 "success": False,
-                "presentation": _human_presentation(effective_task_id),
                 "error": (
                     f"No vault item with handle {handle!r}. Use browser_vault_list. "
                     "To save a credential: run `hermes vault add` in a terminal, or "
@@ -454,10 +453,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
     if meta.kind != "login" and not meta.origin:
         return json.dumps({"success": False, "error_type": "no_origin",
                            "error": f"Vault item {handle!r} has no bound origin; {meta.kind} items are filled only on the site they were saved for."})
-    if meta.kind == "payment":
-        if _focus_bound_origin(effective_task_id, str(meta.origin), meta.kind):
-            presentation = _human_presentation(effective_task_id)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, str(meta.origin)):
+    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, str(meta.origin), effective_task_id):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
 
@@ -523,7 +519,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
             secret = backend.resolve_secret(handle)
             fills = select_checkout_fills(classified, secret, PAYMENT_FIELDS if meta.kind == "payment" else ADDRESS_FIELDS)
     except UnlockRequired:
-        return json.dumps({"success": False, "error_type": "unlock_required", "presentation": _human_presentation(effective_task_id),
+        return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault_unlock."})
     if not fills:
         return json.dumps(
@@ -581,17 +577,22 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
     return json.dumps(out)
 
 
-def _confirm_payment_fill(label: str, origin: str) -> bool:
+def _confirm_payment_fill(label: str, origin: str, task_id: str) -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
     round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
     from tools.approval_prompt import request_elicitation_consent
 
+    def present_checkout():
+        if _focus_bound_origin(task_id, origin, "payment"):
+            _human_presentation(task_id)
+
     return request_elicitation_consent(
         f"Fill payment card '{label}' on {origin}",
         "The agent wants to enter your saved card details into this checkout page. The card number and "
         "CVC never enter the conversation. Approve only if you intend to pay here.",
-        surface="vault-payment", title="Confirm payment card fill?") == "accept"
+        surface="vault-payment", title="Confirm payment card fill?",
+        before_prompt=present_checkout) == "accept"
 
 
 # ---------------------------------------------------------------------------

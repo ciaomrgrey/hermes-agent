@@ -20,7 +20,7 @@ logger = logging.getLogger("tools.approval")
 def prompt_dangerous_approval(command: str, description: str, timeout_seconds: int | None = None,
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
-                              title: str | None = None) -> str:
+                              title: str | None = None, before_prompt=None) -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways (tirith warnings present: broad permanent
@@ -50,7 +50,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     # See #79719.
     with human_wait_window():
         return _ask_human(command, description, timeout_seconds, allow_permanent,
-                          approval_callback, allow_session, smart_denied, title=title)
+                          approval_callback, allow_session, smart_denied, title=title, before_prompt=before_prompt)
 
 
 class Unanswered(str):
@@ -107,7 +107,8 @@ def callback_accepts(callback, keyword: str) -> bool:
 
 
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
-               approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None) -> str:
+               approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
+               before_prompt=None) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_sensitive_text
@@ -123,6 +124,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
                                **({"allow_session": False} if not allow_session else {}),
                                **({"smart_denied": True} if smart_denied else {}),
                                **({"title": title} if title and callback_accepts(approval_callback, "title") else {})}
+            if before_prompt is not None:
+                before_prompt()
             return approval_callback(display_command, display_description, **callback_kwargs)
         except Exception as e:
             logger.error("Approval callback failed: %s", e, exc_info=True)
@@ -148,6 +151,10 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
     except Exception:
         pass  # prompt_toolkit absent or detection failed: legacy input() path is safe
 
+    # A callback or interactive stdin is an actionable prompt; an EOF-only
+    # unattended fallback is not. Presentation never runs for that fallback.
+    if before_prompt is not None and sys.stdin.isatty():
+        before_prompt()
     os.environ["HERMES_SPINNER_PAUSE"] = "1"
     try:
         from agent.i18n import t
@@ -283,12 +290,15 @@ def _consent(choice, unresolved: str) -> str:
 
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
-                                surface: str = "mcp-elicitation", title: str = "Confirm this action?") -> str:
+                                surface: str = "mcp-elicitation", title: str = "Confirm this action?",
+                                before_prompt=None) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
     gateway session, timeouts, and exceptions map to ``"decline"`` so a server
     treats them as "user did not approve" rather than retrying or hanging.
+    ``before_prompt`` prepares an explicit handoff target only after a usable
+    prompt route is selected, never for a missing callback or unattended run.
     Returns ``"accept" | "decline" | "cancel"``."""
     from tools import approval as _a
     try:
@@ -306,6 +316,11 @@ def request_elicitation_consent(message: str, description: str, *,
         and not _ctx._is_cron_approval_context()
         and not _ctx._is_single_query_approval_context()
     )
+    # A caller may prepare the human-visible target immediately before the
+    # selected prompt. Never run that side effect in an unattended context.
+    if (_ctx._is_cron_approval_context() or _ctx._is_single_query_approval_context()
+            or (_ctx._is_unattended_platform_approval_context() and not api_run_context)):
+        before_prompt = None
     if _ctx._is_gateway_approval_context() or api_run_context:
         notify_cb = _a._gateway_notify_cb(session_key)
         if notify_cb is None:
@@ -313,6 +328,8 @@ def request_elicitation_consent(message: str, description: str, *,
                            "notify_cb is registered — failing closed", session_key)
             return "decline"
         try:
+            if before_prompt is not None:
+                before_prompt()
             decision = _gw._await_gateway_decision(
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
@@ -329,7 +346,9 @@ def request_elicitation_consent(message: str, description: str, *,
     # allow_permanent=False: elicitation is a per-call confirmation — no pattern to remember.
     try:
         choice = prompt_dangerous_approval(message, description, timeout_seconds=timeout_seconds,
-                                           allow_permanent=False, title=title)
+                                           allow_permanent=False, title=title,
+                                           approval_callback=_ctx._resolve_cli_approval_callback(),
+                                           before_prompt=before_prompt)
     except Exception as exc:
         logger.error("Elicitation CLI prompt failed: %s", exc, exc_info=True)
         return "decline"

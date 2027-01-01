@@ -1,6 +1,8 @@
 """Opt-in real-host acceptance. Never restarts Chrome or touches credentials.
 
-Run: BU_CDP_URL=http://127.0.0.1:PORT python evals/browser_present_live.py
+Run: env -u HERMES_SINGLE_QUERY_SESSION BU_CDP_URL=http://127.0.0.1:PORT python evals/browser_present_live.py
+The opt-in harness registers a fake prompt surface that declines without a code;
+run outside cron/-q context so that callback is actionable. No human is prompted.
 Creates and closes only its own test tab/window; restores the original front app.
 """
 import json
@@ -79,14 +81,47 @@ def main():
             evidence["explicit_handoff"] = explicit
             assert explicit["success"], explicit
 
-            # Actual vault 2FA human-needed route. No saved handle, no secrets,
-            # no masked prompt in this CLI subprocess: it must return unavailable.
+            # An unavailable prompt is NOT a handoff: it must keep Finder front.
+            from agent.vault_backends import unlock
             _activate(background_pid)
+            _wait(lambda: _mac_state()["frontmost_pid"], lambda p: p == background_pid,
+                  "vault background fixture failed", 5)
             receipt = json.loads(browser_vault_enter_code(task_id="present-live"))
-            evidence["vault_handoff"] = receipt
-            assert receipt["error_type"] == "prompt_unavailable", receipt
-            assert receipt["presentation"]["active_target_id"] == target, receipt
-            assert receipt["presentation"]["success"], receipt
+            after = _mac_state()["frontmost_pid"]
+            evidence["vault_unattended"] = {"result": receipt, "before_pid": background_pid, "after_pid": after}
+            assert receipt["error_type"] == "prompt_unavailable" and "presentation" not in receipt, receipt
+            assert after == background_pid
+
+            # Exercise the actual prompt route with registered surface callbacks.
+            # The fixture callback verifies focus BEFORE declining; it never asks
+            # Lars or supplies a code, and the presenter/CDP are not mocked.
+            prompt_readbacks = []
+            def decline_fixture_code(site, hint):
+                supervisor = SUPERVISOR_REGISTRY.get("present-live")
+                assert supervisor is not None
+                readback = {"frontmost_pid": _mac_state()["frontmost_pid"],
+                            "browser_pid": result["browser_pid"],
+                            "active_target_id": supervisor.current_target(),
+                            "bounds": cdp("Browser.getWindowBounds", windowId=window)["bounds"],
+                            "visible": supervisor.evaluate_runtime("document.visibilityState === 'visible'")}
+                assert readback["frontmost_pid"] == readback["browser_pid"]
+                assert readback["active_target_id"] == target
+                assert readback["bounds"]["windowState"] == "normal"
+                assert readback["visible"].get("ok") and readback["visible"].get("result") is True
+                prompt_readbacks.append(readback)
+                return ""
+            unlock.set_unlock_prompt_callback(lambda *args: "")
+            unlock.set_code_prompt_callback(decline_fixture_code)
+            try:
+                assert unlock.can_prompt_here(), "fixture callback is not actionable in this context"
+                receipt = json.loads(browser_vault_enter_code(task_id="present-live"))
+                assert receipt["error_type"] == "code_declined", receipt
+                assert len(prompt_readbacks) == 1
+                evidence["vault_handoff"] = {"result": receipt, "prompt_readbacks": prompt_readbacks,
+                                              "surface": "registered fixture callback (declines; no human or secrets)"}
+            finally:
+                unlock.set_code_prompt_callback(None)
+                unlock.set_unlock_prompt_callback(None)
 
             _activate(background_pid)
             normalized = present_endpoint(endpoint, target, normalize_only=True)

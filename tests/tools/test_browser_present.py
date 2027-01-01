@@ -65,7 +65,7 @@ def test_browser_exec_and_vault_only_present_at_handoff(monkeypatch, tmp_path):
     monkeypatch.setattr(unlock, "can_prompt_here", lambda: False)
     result = json.loads(v.browser_vault_save_login(task_id="task"))
     assert result["error_type"] == "prompt_unavailable"
-    assert result["presentation"]["success"] and shown == ["task"]
+    assert "presentation" not in result and shown == []
 
     from types import SimpleNamespace
     from agent import vault_backends, vault_login_classifier as classifier
@@ -73,7 +73,7 @@ def test_browser_exec_and_vault_only_present_at_handoff(monkeypatch, tmp_path):
     monkeypatch.setattr(vault_backends, "enabled_backends", lambda: [locked])
     monkeypatch.setattr(vault_backends, "backend_for_handle", lambda handle: locked)
     result = json.loads(v.browser_vault_fill("bw:test", task_id="locked-task"))
-    assert result["error_type"] == "unlock_unavailable" and shown[-1] == "locked-task"
+    assert result["error_type"] == "unlock_unavailable" and shown == []
 
     # A saved TOTP is automated: never foreground the browser just because it
     # contains authentication controls. Only the human-needed branch raises.
@@ -87,7 +87,7 @@ def test_browser_exec_and_vault_only_present_at_handoff(monkeypatch, tmp_path):
     assert shown == before
     monkeypatch.setattr(classifier, "classify_otp_controls", lambda rows: [])
     result = json.loads(v.browser_vault_enter_code(task_id="passkey"))
-    assert result["error_type"] == "no_code_field" and shown[-1] == "passkey"
+    assert result["error_type"] == "no_code_field" and shown == []
 
     monkeypatch.setattr(b, "_find_cli", lambda: ["fake"])
     monkeypatch.setattr(b, "_base_subprocess_env", lambda: {"BU_CDP_URL": "http://127.0.0.1:9222"})
@@ -102,4 +102,4 @@ def test_browser_exec_and_vault_only_present_at_handoff(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, "routine\n", "")
     monkeypatch.setattr(b, "_run_cli_killing_process_group", run)
     assert json.loads(b.browser_exec("print('routine')"))["success"]
-    assert shown == ["task", "locked-task", "passkey"]
+    assert shown == []
