@@ -78,6 +78,7 @@ def add_notify_sub(
     delivery_mode: Optional[str] = None,
     delivery_metadata: Optional[Mapping[str, Any]] = None,
     after_event_id: Optional[int] = None,
+    include_descendants: bool = False,
 ) -> None:
     """Register a gateway source wanting terminal-state notifications for
     ``task_id``; idempotent on (task, platform, chat, thread).
@@ -94,6 +95,10 @@ def add_notify_sub(
     ``after_event_id`` instead starts a NEW subscription at a caller-captured
     event boundary, preserving events committed while registration was pending.
     It never rewinds an existing subscription's cursor.
+    ``include_descendants`` also inserts missing rows on existing descendants
+    under the same writer lock. Creation either precedes this catch-up or sees
+    the committed subscription and inherits normally; neither ordering loses
+    the chain. Existing descendant rows (including explicit policies) are intact.
     """
     if after_event_id is not None and (type(after_event_id) is not int or after_event_id < 0):
         raise ValueError("after_event_id must be a non-negative integer")
@@ -145,6 +150,49 @@ def add_notify_sub(
                 f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
                 (value, *key),
             )
+
+        if include_descendants:
+            _inherit_existing_notify_descendants(conn, key, after_event_id)
+
+
+def _inherit_existing_notify_descendants(
+    conn: sqlite3.Connection, key: tuple, after_event_id: Optional[int],
+) -> None:
+    """Catch up durable creator/decomposition origin and current dependency edges.
+
+    Caller holds the subscription write transaction. A single INSERT copies only
+    this subscription, never another audience on the root, and never overwrites
+    a descendant cursor or routing policy. UNION terminates diamonds and cycles.
+    """
+    boundary = after_event_id
+    if boundary is None:
+        boundary = conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0]
+    conn.execute(
+        """
+        WITH RECURSIVE edges(parent, child) AS (
+            SELECT parent_id, child_id FROM task_links
+            UNION
+            SELECT COALESCE(json_extract(payload, '$.creator_task_id'),
+                            json_extract(payload, '$.from_decompose_of')), task_id
+              FROM task_events WHERE kind = 'created' AND json_valid(payload)
+        ), descendants(id) AS (
+            SELECT ?
+            UNION
+            SELECT edges.child FROM edges JOIN descendants ON edges.parent = descendants.id
+        )
+        INSERT OR IGNORE INTO kanban_notify_subs
+            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+             chat_type, notifier_profile, delivery_mode, delivery_metadata,
+             created_at, last_event_id)
+        SELECT d.id, s.platform, s.chat_id, s.thread_id, s.user_id, s.user_id_alt,
+               s.chat_type, s.notifier_profile, s.delivery_mode, s.delivery_metadata,
+               s.created_at, ?
+          FROM descendants d JOIN tasks t ON t.id = d.id
+          CROSS JOIN kanban_notify_subs s
+         WHERE s.task_id = ? AND s.platform = ? AND s.chat_id = ? AND s.thread_id = ?
+        """,
+        (key[0], boundary, *key),
+    )
 
 
 def _notify_profile_filter(

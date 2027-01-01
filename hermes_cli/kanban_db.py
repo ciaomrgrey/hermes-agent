@@ -1380,6 +1380,10 @@ def create_task(
                 )
                 for pid in parents:
                     _link(conn, pid, task_id)
+                # Inherit before initial events: a newly blocked child must
+                # wake its requester too. Late link_tasks still skips history.
+                inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
+                _inherit_notify_subs(conn, task_id, parents, created_at=now)
                 _append_event(
                     conn,
                     task_id,
@@ -1418,9 +1422,6 @@ def create_task(
                             "dependency_wait",
                             {"reason": "parent_not_done", "parent": gating[0]},
                         )
-                # ACK-edge: the originating channel hears a child BLOCK, not just the fan-in.
-                inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
-                _inherit_notify_subs(conn, task_id, parents, created_at=now)
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 1:
