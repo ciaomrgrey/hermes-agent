@@ -586,6 +586,11 @@ class _KanbanNotification:
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
         self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+        # Per-subscription follow-up policy is turn content, never a system-
+        # prompt mutation. Metadata follows the native creator-origin chain.
+        guidance = (sub.get("delivery_metadata") or {}).get("wake_guidance")
+        if isinstance(guidance, str) and guidance.strip():
+            self.synth += "\n\nSubscription follow-up guidance:\n" + guidance[:4000]
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",
@@ -654,8 +659,27 @@ class _KanbanNotification:
             if not profile_exists(self.sub_profile):
                 raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
         async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
-            await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
-                               notification_category="diagnostic" if self.wake_diagnostic else "result")
+            existing_key = _delivery_meta.get("existing_session_key")
+            if existing_key:
+                # Opt-in strict continuation: restore current conversation identity
+                # and use the native authorization/FIFO/session-pin path. Never
+                # create a fresh conversation from an obsolete subscription.
+                admitted = await self.runner._dispatch_plugin_message_injection(
+                    session_key=existing_key, content=self.synth, plugin_id="kanban",
+                    require_receipt=True,
+                    notification_category="diagnostic" if self.wake_diagnostic else "result",
+                    expected_source={"platform": self.plat, "chat_id": sub["chat_id"],
+                                     "user_id": sub.get("user_id"), "thread_id": sub.get("thread_id") or None,
+                                     "chat_type": _chat_type or "group", "profile": self.sub_profile or None,
+                                     "user_id_alt": sub.get("user_id_alt"), "scope_id": _source.scope_id,
+                                     "parent_chat_id": _source.parent_chat_id},
+                )
+                if not admitted:
+                    from gateway.wake import WakeNotAccepted
+                    raise WakeNotAccepted("Kanban destination did not admit existing-session wake")
+            else:
+                await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
+                                   notification_category="diagnostic" if self.wake_diagnostic else "result")
         self._log_woke()
 
     async def _send_event(self, ev: Any, msg: str) -> bool:

@@ -1861,7 +1861,8 @@ class GatewayInboundMixin:
     async def _dispatch_plugin_message_injection(
         self, *, session_key: str, content: str, plugin_id: str,
         expected_session_id: str | None = None, require_receipt: bool = False,
-        expected_source: dict[str, str] | None = None,
+        expected_source: dict[str, str | None] | None = None,
+        notification_category: str | None = None,
     ) -> bool:
         """Route a plugin-triggered turn through the session's live adapter."""
         def _accepting() -> bool:
@@ -1908,6 +1909,7 @@ class GatewayInboundMixin:
                 "hermes_plugin_id": plugin_id, "hermes_plugin_injection": True,
                 "gateway_session_key": session_key, "gateway_session_id": entry.session_id,
                 "gateway_session_strict": True,
+                **({"notification_category": notification_category} if notification_category else {}),
             },
         )
         if require_receipt:

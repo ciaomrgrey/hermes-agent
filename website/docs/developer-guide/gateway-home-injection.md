@@ -63,3 +63,26 @@ Implementation: `gateway/run_home_injection.py`; integration registration in
 `GatewayRunner._dispatch_plugin_message_injection` in `gateway/run_inbound.py`.
 Tests: `tests/gateway/test_home_message_injection.py` and existing plugin-message,
 busy-wake, control-socket and multiplex transport suites.
+
+## Native Kanban wake subscriptions
+
+`kanban_db_notify.add_notify_sub` already accepts scalar `delivery_metadata`.
+Push-adapter wake subscriptions may opt into these fields:
+
+- `existing_session_key`: require that existing routing key. The notifier reuses
+  native restored-origin authorization, admission and strict key/session-ID pins.
+  Platform, chat, sender/alternate sender, thread, profile and workspace/parent
+  scope must match the subscription. Missing or mismatched routes follow native
+  failed-admission retry; they never create a fresh conversation. The current
+  existing session is resolved at delivery, not a completed worker's session ID.
+- `wake_guidance`: optional string appended to the internal wake text (maximum
+  4,000 characters), after the stock guidance. It does not alter system prompts,
+  cached prefixes, subscription modes or notification eligibility.
+
+The native notifier remains the only delivery owner for these subscriptions;
+plugins must not independently inject the same event. `delivery_mode="wake"`
+suppresses passive board messages, not an agent's substantive reply. Native
+claims and retries guarantee neither crash-proof execution nor exactly-once model
+responses. Queued wakes retain the diagnostic/result notification category and
+cannot execute gateway controls. Existing subscriptions without these fields keep
+their prior behavior; no global auto-subscribe policy is changed.
