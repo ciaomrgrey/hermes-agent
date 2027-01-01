@@ -34,6 +34,11 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+def _human_presentation(task_id):
+    from tools.browser_present import present_supervised
+    return present_supervised(task_id or "default")
+
+
 # ---------------------------------------------------------------------------
 # Availability check
 # ---------------------------------------------------------------------------
@@ -259,7 +264,7 @@ def browser_vault_list() -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def browser_vault_unlock(backend_name: str) -> str:
+def browser_vault_unlock(backend_name: str, task_id: Optional[str] = None) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
     from agent.vault_backends.unlock import can_prompt_here, get_unlock_prompt_callback
@@ -269,8 +274,9 @@ def browser_vault_unlock(backend_name: str) -> str:
         return json.dumps({"success": False, "error": f"No unlockable vault backend named {backend_name!r}."})
     if backend.is_unlocked():
         return json.dumps({"success": True, "backend": backend.name, "already_unlocked": True})
+    presentation = _human_presentation(task_id)
     if not can_prompt_here():
-        return json.dumps({"success": False, "error_type": "unlock_unavailable",
+        return json.dumps({"success": False, "error_type": "unlock_unavailable", "presentation": presentation,
                            "error": (f"{backend.display_name} is locked and this session cannot prompt for the "
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
@@ -302,8 +308,9 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     if not origin:
         return json.dumps({"success": False, "error": "Open the site's login page first; the login is saved for that page's origin."})
     prompt = get_save_login_prompt_callback()
+    presentation = _human_presentation(effective_task_id)
     if prompt is None or not can_prompt_here():
-        return json.dumps({"success": False, "error_type": "prompt_unavailable",
+        return json.dumps({"success": False, "error_type": "prompt_unavailable", "presentation": presentation,
                            "error": (f"This session cannot ask the user for a login (headless/cron/API). Tell them to run "
                                      f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
@@ -356,7 +363,7 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
         raw_controls = _parse_json_result(raw_controls)
     otp_controls = classify_otp_controls([LoginControl.from_dict(r) for r in (raw_controls or []) if isinstance(r, dict)])
     if not otp_controls:
-        return json.dumps({"success": False, "error_type": "no_code_field",
+        return json.dumps({"success": False, "error_type": "no_code_field", "presentation": _human_presentation(effective_task_id),
                            "error": ("No one-time-code field on the current page. If the site wants a passkey, hardware key or "
                                      "an approval tap in an app, tell the user to complete it on their device and wait for the page to move on.")})
 
@@ -371,9 +378,10 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
         if code:
             source = backend.name
     if not code:
+        presentation = _human_presentation(effective_task_id)
         prompt = get_code_prompt_callback()
         if prompt is None or not can_prompt_here():
-            return json.dumps({"success": False, "error_type": "prompt_unavailable",
+            return json.dumps({"success": False, "error_type": "prompt_unavailable", "presentation": presentation,
                                "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                          "Save an authenticator key for this login so codes can be generated automatically.")})
         code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
@@ -422,19 +430,20 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
     effective_task_id = task_id or "default"
     backend = backend_for_handle(handle)
     if backend is not None and backend.needs_unlock and not backend.is_unlocked():
-        unlocked = json.loads(browser_vault_unlock(backend.name))
+        unlocked = json.loads(browser_vault_unlock(backend.name, task_id=effective_task_id))
         if not unlocked.get("success"):
             return json.dumps(unlocked)
 
     try:
         meta = backend.get_meta(handle) if backend is not None else None
     except UnlockRequired:
-        return json.dumps({"success": False, "error_type": "unlock_required",
+        return json.dumps({"success": False, "error_type": "unlock_required", "presentation": _human_presentation(effective_task_id),
                            "error": f"{backend.display_name} locked again; call browser_vault_unlock."})
     if meta is None:
         return json.dumps(
             {
                 "success": False,
+                "presentation": _human_presentation(effective_task_id),
                 "error": (
                     f"No vault item with handle {handle!r}. Use browser_vault_list. "
                     "To save a credential: run `hermes vault add` in a terminal, or "
@@ -445,6 +454,9 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
     if meta.kind != "login" and not meta.origin:
         return json.dumps({"success": False, "error_type": "no_origin",
                            "error": f"Vault item {handle!r} has no bound origin; {meta.kind} items are filled only on the site they were saved for."})
+    if meta.kind == "payment":
+        if _focus_bound_origin(effective_task_id, str(meta.origin), meta.kind):
+            presentation = _human_presentation(effective_task_id)
     if meta.kind == "payment" and not _confirm_payment_fill(meta.label, str(meta.origin)):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
@@ -511,7 +523,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None) -> str:
             secret = backend.resolve_secret(handle)
             fills = select_checkout_fills(classified, secret, PAYMENT_FIELDS if meta.kind == "payment" else ADDRESS_FIELDS)
     except UnlockRequired:
-        return json.dumps({"success": False, "error_type": "unlock_required",
+        return json.dumps({"success": False, "error_type": "unlock_required", "presentation": _human_presentation(effective_task_id),
                            "error": f"{backend.display_name} locked again; call browser_vault_unlock."})
     if not fills:
         return json.dumps(
@@ -712,7 +724,8 @@ def _handle_vault_list(args: Dict[str, Any], **kwargs) -> str:
 
 
 def _handle_vault_unlock(args: Dict[str, Any], **kwargs) -> str:
-    return browser_vault_unlock(str(args.get("backend") or ""))
+    tid = kwargs.get("task_id")
+    return _fenced_page_op(tid, lambda: browser_vault_unlock(str(args.get("backend") or ""), task_id=tid))
 
 
 def _handle_vault_fill(args: Dict[str, Any], **kwargs) -> str:

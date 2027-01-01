@@ -653,6 +653,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
+    from tools.browser_present import exec_preamble, exec_trailer, page_context
+    presentation_endpoint = env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or ""
+    code = exec_preamble(presentation_endpoint) + code + exec_trailer()
+
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
@@ -679,14 +683,27 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return dispatched["error_result"]
         return tool_result(dispatched)
     proc = dispatched["proc"]
+    output, handoff_page = page_context(proc.stdout, presentation_endpoint)
 
     # browser_vault_fill registers injected values with this forced model-egress
     # boundary. Preserve raw stdout only for screenshot-path detection below.
     result = {
         "success": proc.returncode == 0,
         "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
+        "output": redact_sensitive_text(output, force=True),
     }
+    if handoff_page and proc.returncode == 0:
+        result["browser_page"] = handoff_page
+        # The supervisor initially attaches to an arbitrary existing tab. Pin
+        # its human-handoff target to this exec's actual page without activating
+        # the tab or application; locked-vault paths must not present a sibling.
+        try:
+            from tools.browser_supervisor import SUPERVISOR_REGISTRY
+            supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+            if supervisor and supervisor.current_target() != handoff_page["target_id"]:
+                supervisor.focus_page("", target_id=handoff_page["target_id"])
+        except Exception as exc:
+            logger.debug("browser_exec: handoff page binding failed: %s", exc)
     if workspace:
         result["workspace"] = workspace
     if session:
@@ -755,7 +772,11 @@ _HELPERS_DIGEST = (
     "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
     "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
     "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
-    "credentials; see the vault note below if present, otherwise stop and ask the user."
+    "credentials; see the vault note below if present, otherwise stop and ask the user. "
+    "Human handoff: call present('login'), present('2fa'), present('consent'), present('captcha') or "
+    "present('vnc') when stopping for the user, BEFORE asking them to look at the browser or VNC. "
+    "This raises and verifies the current local Chrome window/tab; failure means it is NOT ready. "
+    "Never call present() for routine browsing."
 )
 
 

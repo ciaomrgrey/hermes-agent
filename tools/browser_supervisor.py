@@ -263,7 +263,17 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             value = result_obj.get("description") or result_obj.get("unserializableValue")
         return {"ok": True, "result": value, "result_type": result_type}
 
-    def focus_page(self, origin: str, *, accept: Optional[str] = None, timeout: float = 10.0) -> Dict[str, Any]:
+    def current_target(self) -> str:
+        """Exact page identity for human presentation, without scanning sibling tabs."""
+        with self._state_lock:
+            sid = self._page_session_id
+        if not sid or self._loop is None:
+            raise RuntimeError("supervisor has no attached page")
+        result = _schedule(self._cdp("Target.getTargetInfo", session_id=sid), self._loop, timeout=10)
+        return result["result"]["targetInfo"]["targetId"]
+
+    def focus_page(self, origin: str, *, accept: Optional[str] = None, timeout: float = 10.0,
+                   target_id: Optional[str] = None) -> Dict[str, Any]:
         """Re-attach the supervisor's page session to an open page target on ``origin``
         (``scheme://host[:port]``). The initial attach picks the FIRST page target, but tools
         that open their own tabs (browser_exec) put the login form somewhere else. With
@@ -286,6 +296,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
             candidates = []
             for t in targets:
+                if target_id is not None:
+                    if t.get("type") == "page" and t["targetId"] == target_id:
+                        candidates.append((t["targetId"], t.get("url", "")))
+                    continue
                 url = str(t.get("url") or "")
                 try:
                     # origin="" = any http(s) page (used to FIND the login tab before its origin is known)
@@ -294,8 +308,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                         candidates.append((t["targetId"], url))
                 except Exception:
                     continue
-            for target_id, url in candidates:
-                sid = await _attach(target_id)
+            for candidate_id, url in candidates:
+                sid = await _attach(candidate_id)
                 if accept:
                     probe = await self._cdp("Runtime.evaluate", {"expression": accept, "returnByValue": True},
                                             session_id=sid, timeout=timeout)
