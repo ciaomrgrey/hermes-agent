@@ -201,11 +201,14 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
             owner_pid INTEGER,
             owner_started_at INTEGER,
             last_error TEXT,
-            adapter_profile TEXT
+            adapter_profile TEXT,
+            platform_message_id TEXT
         )"""
     )
-    if "adapter_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
-        add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
+    for name in ("adapter_profile", "platform_message_id"):
+        if name not in columns:
+            add_column_if_missing(conn, "delivery_obligations", name, f"{name} TEXT")
 
 
 def _transaction():
@@ -311,8 +314,49 @@ def mark_attempting(obligation_id: str) -> None:
     _update_state(obligation_id, "attempting")
 
 
-def mark_delivered(obligation_id: str) -> None:
-    _update_state(obligation_id, "delivered")
+def telegram_receipt_id(value: Any) -> Optional[str]:
+    """Only a canonical positive Bot API message id is receipt evidence (never a draft id)."""
+    if type(value) not in (str, int):
+        return None
+    text = str(value)
+    return text if re.fullmatch(r"[1-9][0-9]*", text) else None
+
+
+def record_streamed_delivery(*, session_key: str, message_ref: str, chat_id: str,
+                             thread_id: Optional[str], content: str, platform_message_id: str,
+                             adapter_profile: Optional[str]) -> None:
+    """Atomically record an ACKed Telegram stream, never an owed/pending reply.
+
+    Called only after final-content confirmation. Creating a pending row first would cause
+    a crash between writes to redeliver text we already know reached Telegram.
+    """
+    receipt = telegram_receipt_id(platform_message_id)
+    if receipt is None:
+        return
+    oid = compute_obligation_id(session_key, message_ref, content)
+    now, (pid, started) = time.time(), _owner_stamp()
+    with _DB_LOCK, _transaction() as conn:
+        conn.execute(
+            """INSERT INTO delivery_obligations
+               (obligation_id, session_key, platform, chat_id, thread_id, content, state,
+                attempts, created_at, updated_at, owner_pid, owner_started_at,
+                adapter_profile, platform_message_id)
+               VALUES (?, ?, 'telegram', ?, ?, ?, 'delivered', 0, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(obligation_id) DO UPDATE SET state='delivered', updated_at=excluded.updated_at,
+                   last_error=NULL, platform_message_id=excluded.platform_message_id""",
+            (oid, session_key, str(chat_id), str(thread_id) if thread_id else None, content,
+             now, now, pid, started, adapter_profile or "default", receipt))
+        _prune_unlocked(conn, now)
+
+
+def mark_delivered(obligation_id: str, *, platform_message_id: Optional[str] = None) -> None:
+    # Receipt and delivered state commit together. Other platforms retain their existing semantics.
+    with _DB_LOCK, _transaction() as conn:
+        conn.execute(
+            """UPDATE delivery_obligations SET state='delivered', updated_at=?, last_error=NULL,
+                   platform_message_id=CASE WHEN platform='telegram' THEN ? ELSE platform_message_id END
+               WHERE obligation_id=?""",
+            (time.time(), telegram_receipt_id(platform_message_id), obligation_id))
 
 
 def mark_failed(obligation_id: str, error: str = "") -> None:

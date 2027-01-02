@@ -364,6 +364,8 @@ class StreamFallbackMixin:
                 # actually carried the final response, vs. unrelated commentary delivered during a session
                 # split (#14238).
                 self._delivered_commentary_texts.append(text)
+                if _platform_name == "telegram" and result.message_id:
+                    self._delivered_commentary_message_ids[self._display_payload(text)] = result.message_id
             return result.success
         except Exception as e:
             logger.error("Commentary send error: %s", e)

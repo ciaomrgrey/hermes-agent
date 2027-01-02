@@ -305,6 +305,18 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
+For Telegram, confirmed text replies also retain the Bot API message id in
+`delivery_obligations.platform_message_id`, alongside the bot profile, session key,
+chat, thread and content. Normal and queued final sends, successful redelivery,
+and exactly matched streamed finals (including Codex commentary finals) retain
+this receipt. Failed sends, draft previews and ambiguous split-stream tails do
+not produce receipt evidence. This is forward-only: older rows remain NULL.
+The field records API acceptance, not that a person read the message. Consumers
+must match the bot/chat/thread identity as well as the id, and require
+`state = 'delivered'`; Telegram message ids are not globally unique. These are
+bounded ledger records (7-day retention and a 500-row cap), not a permanent
+audit log. Assistant transcript rows are not rewritten to guess a send match.
+
 Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
 old behavior: in-flight responses are lost on crash).
 
