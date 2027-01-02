@@ -64,7 +64,8 @@ async def test_reply_receipt_requires_transport_ack(tmp_path, monkeypatch, lane,
             thread_id="19", attempts=1, needs_marker=True)])
         assert count == int(success)
     else:
-        consumer = GatewayStreamConsumer(adapter, "4242", StreamConsumerConfig(buffer_only=True, cursor=""))
+        consumer = GatewayStreamConsumer(adapter, "4242", StreamConsumerConfig(buffer_only=True, cursor=""),
+                                         metadata={"thread_id": "19"})
         if lane in {"stream_commentary", "stream_unrelated"}:
             consumer.on_commentary(text if lane == "stream_commentary" else "An unrelated update")
             consumer.finish()

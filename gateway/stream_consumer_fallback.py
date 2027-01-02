@@ -30,6 +30,7 @@ class StreamFallbackMixin:
             if not (result.success and result.message_id):
                 self._edit_supported = False
                 return reply_to_id
+            self._record_telegram_send_receipt(result)
             self._message_id = str(result.message_id)
             self._track_preview_ids_from_result(result)
             self._already_sent = True
@@ -226,6 +227,7 @@ class StreamFallbackMixin:
         for attempt in range(2):
             result = await self.adapter.send(**kwargs)
             if getattr(result, "success", False):
+                self._record_telegram_send_receipt(result)
                 break
             retry_delay = self._fallback_flood_retry_delay(result)
             if attempt or retry_delay is None:
@@ -364,8 +366,11 @@ class StreamFallbackMixin:
                 # actually carried the final response, vs. unrelated commentary delivered during a session
                 # split (#14238).
                 self._delivered_commentary_texts.append(text)
-                if _platform_name == "telegram" and result.message_id:
-                    self._delivered_commentary_message_ids[self._display_payload(text)] = result.message_id
+                if _platform_name == "telegram":
+                    from gateway.delivery_receipts import telegram_send_receipt
+                    receipt = telegram_send_receipt(result)
+                    if receipt is not None:
+                        self._delivered_commentary_message_ids[self._display_payload(text)] = receipt
             return result.success
         except Exception as e:
             logger.error("Commentary send error: %s", e)

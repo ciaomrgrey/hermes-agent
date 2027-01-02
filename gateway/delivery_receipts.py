@@ -10,6 +10,14 @@ from gateway import delivery_ledger as ledger
 logger = logging.getLogger(__name__)
 
 
+def telegram_send_receipt(result) -> str | None:
+    """An ACK certifies the requested route only when transport did not fall back."""
+    raw = getattr(result, "raw_response", None)
+    if not getattr(result, "success", False) or (isinstance(raw, dict) and raw.get("thread_fallback")):
+        return None
+    return ledger.telegram_receipt_id(getattr(result, "message_id", None))
+
+
 async def record_stream_receipt(turn_ctx, content: str) -> None:
     """Keep a confirmed Telegram final's provider id, not a draft/preview or arbitrary last chunk.
 
@@ -23,6 +31,10 @@ async def record_stream_receipt(turn_ctx, content: str) -> None:
     consumer = turn_ctx.stream_consumer_holder[0]
     if consumer is None:
         return
+    metadata = getattr(consumer, "metadata", None) or {}
+    if (str(getattr(consumer, "chat_id", "")) != str(source.chat_id)
+            or str(metadata.get("thread_id") or "") != str(source.thread_id or "")):
+        return  # source metadata alone cannot prove where this consumer sent
     display_payload = getattr(consumer, "_display_payload", None)
     if not callable(display_payload):
         return  # legacy/custom consumers without payload provenance stay unverified
@@ -35,6 +47,8 @@ async def record_stream_receipt(turn_ctx, content: str) -> None:
                 or getattr(consumer, "_delivered_final_text", None) != target):
             return
         receipt = ledger.telegram_receipt_id(consumer.message_id)
+        if receipt not in getattr(consumer, "_telegram_receipt_message_ids", set()):
+            return  # edits cannot establish the route of an unproven first send
     if receipt is None:
         return
     try:

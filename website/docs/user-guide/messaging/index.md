@@ -310,7 +310,11 @@ For Telegram, confirmed text replies also retain the Bot API message id in
 chat, thread and content. Normal and queued final sends, successful redelivery,
 and exactly matched streamed finals (including Codex commentary finals) retain
 this receipt. Failed sends, draft previews and ambiguous split-stream tails do
-not produce receipt evidence. This is forward-only: older rows remain NULL.
+not produce receipt evidence. If Telegram falls back from a missing topic to the
+unthreaded chat, delivery still succeeds (no retry), but no receipt certifies the
+original topic. Stream receipts also require a matching consumer chat/thread and
+an acknowledged, non-rerouted message id; a later edit cannot establish the route
+of an unverified preview. This is forward-only: older rows remain NULL.
 The field records API acceptance, not that a person read the message. Consumers
 must match the bot/chat/thread identity as well as the id, and require
 `state = 'delivered'`; Telegram message ids are not globally unique. These are

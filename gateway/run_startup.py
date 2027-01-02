@@ -450,8 +450,9 @@ class GatewayStartupMixin:
                 result = None
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 if result is not None and getattr(result, "success", False):
+                    from gateway.delivery_receipts import telegram_send_receipt
                     await asyncio.to_thread(
-                        mark_delivered, row["obligation_id"], platform_message_id=getattr(result, "message_id", None))
+                        mark_delivered, row["obligation_id"], platform_message_id=telegram_send_receipt(result))
                     redelivered += 1
                     logger.info(
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",

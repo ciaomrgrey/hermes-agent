@@ -234,6 +234,14 @@ class StreamTransportMixin:
             self._preview_message_ids.add(message_id)
             self._segment_preview_message_ids.add(message_id)
 
+    def _record_telegram_send_receipt(self, result: Any) -> None:
+        # Keep route provenance separate from display/duplicate-suppression state.
+        from gateway.delivery_receipts import telegram_send_receipt
+        if getattr(getattr(self.adapter, "platform", None), "value", None) == "telegram":
+            receipt = telegram_send_receipt(result)
+            if receipt is not None:
+                self._telegram_receipt_message_ids.add(receipt)
+
     def _track_preview_ids_from_result(self, result: Any) -> None:
         """Record the primary id plus any continuation ids from an oversized split."""
         raw = getattr(result, "raw_response", None) or {}
@@ -287,6 +295,7 @@ class StreamTransportMixin:
             return False
         if not getattr(result, "success", False):
             return False
+        self._record_telegram_send_receipt(result)
         new_message_id = getattr(result, "message_id", None)
         # Best-effort preview cleanup; never delete the message just sent.
         await self._delete_previews(stale_ids, skip=new_message_id, label="Fresh-final")
@@ -454,6 +463,7 @@ class StreamTransportMixin:
         if not result.success:
             self._edit_supported = False
             return False
+        self._record_telegram_send_receipt(result)
         self._already_sent = True
         self._last_sent_text = text
         if result.message_id:
