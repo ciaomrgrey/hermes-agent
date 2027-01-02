@@ -71,20 +71,52 @@ def worker_env(monkeypatch, tmp_path):
     return tid
 
 
-def test_create_reports_event_boundary_without_replaying_idempotent_history(worker_env):
+def test_create_subscribes_atomically_without_replaying_idempotent_history(worker_env, monkeypatch):
     from tools import kanban_tools as kt
-    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_notify as kbn
+    from hermes_cli.plugins import get_plugin_manager
+    target = dict(platform='telegram', chat_id='fixture', notifier_profile='test-worker', delivery_mode='wake')
+    monkeypatch.setattr(get_plugin_manager(), '_hooks', {'kanban_create_subscription': [lambda **kw: target]})
     args = {"title": "Immediate stop", "assignee": "test-worker",
             "initial_status": "blocked", "idempotency_key": "filing-boundary"}
     first = json.loads(kt._handle_create(args))
-    assert first["ok"] is True
+    assert first["ok"] is True and first["subscribed"] is True
     with kbc.connect() as conn:
         events = kb.list_events(conn, first["task_id"])
-    assert all(e.id > first["notify_after_event_id"] for e in events)
-    assert any(e.kind == "blocked" for e in events)
+        sub, = kbn.list_notify_subs(conn, first["task_id"])
+        assert all(e.id > sub['last_event_id'] for e in events)
+        assert any(e.kind == "blocked" for e in events)
     again = json.loads(kt._handle_create(args))
-    assert again["task_id"] == first["task_id"]
-    assert all(e.id <= again["notify_after_event_id"] for e in events)
+    assert again["task_id"] == first["task_id"] and again["subscribed"] is True
+    with kbc.connect() as conn:
+        assert kbn.list_notify_subs(conn, first['task_id']) == [sub]
+
+
+def test_create_policy_failure_rolls_back_and_model_args_cannot_subscribe(worker_env, monkeypatch):
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db_connect as kbc, kanban_db_notify as kbn
+    from hermes_cli.plugins import get_plugin_manager
+    manager = get_plugin_manager()
+    args = {"title": "policy", "assignee": "test-worker"}
+    def broken(**kw):
+        raise RuntimeError('broken policy')
+    monkeypatch.setattr(manager, '_hooks', {'kanban_create_subscription': [broken]})
+    with kbc.connect() as conn:
+        before = conn.execute('SELECT count(*) FROM tasks').fetchone()[0]
+    failed = json.loads(kt._handle_create(args))
+    assert 'subscription policy failed' in failed['error'] and 'task_id' not in failed
+    with kbc.connect() as conn:
+        assert conn.execute('SELECT count(*) FROM tasks').fetchone()[0] == before
+    monkeypatch.setattr(manager, '_hooks', {})
+    rejected = json.loads(kt._handle_create({**args, "initial_notify_sub": {
+        "platform": "telegram", "chat_id": "untrusted", "delivery_mode": "notify"}}))
+    assert 'unknown parameter' in rejected['error'] and 'task_id' not in rejected
+    with kbc.connect() as conn:
+        assert conn.execute('SELECT count(*) FROM tasks').fetchone()[0] == before
+    result = json.loads(kt._handle_create(args))
+    assert result['ok'] is True and result['subscribed'] is False
+    with kbc.connect() as conn:
+        assert not kbn.list_notify_subs(conn, result['task_id'])
 
 
 def test_show_defaults_to_env_task_id(worker_env):

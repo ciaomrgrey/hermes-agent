@@ -108,7 +108,7 @@ def add_notify_sub(
     # delivery mechanism at all. Explicit modes still win.
     insert_mode = valid_mode or ("notify+wake" if platform == "api_server" else "notify")
     key = _sub_key(task_id, platform, chat_id, thread_id)
-    with _kb.write_txn(conn):
+    with _kb.write_txn(conn, allow_nested=True):
         existing = conn.execute(
             "SELECT delivery_metadata FROM kanban_notify_subs " + _SUB_KEY_WHERE,
             key,
@@ -153,6 +153,25 @@ def add_notify_sub(
 
         if include_descendants:
             _inherit_existing_notify_descendants(conn, key, after_event_id)
+
+
+def add_initial_notify_sub(conn: sqlite3.Connection, task_id: str, target: Optional[dict]) -> None:
+    """Create-time policy, under create_task's writer lock; never steal a row.
+
+    New tasks call this before their first event. Idempotent refiles start at the
+    current journal boundary and cannot replay historical PASS/stop events. An
+    existing explicit/inherited subscription remains wholly unchanged.
+    """
+    if not target:
+        return
+    creator = conn.execute("SELECT created_by FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not creator or creator[0] != target.get("notifier_profile"):
+        return
+    if list_notify_subs(conn, task_id):
+        return
+    boundary = conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0]
+    add_notify_sub(conn, task_id=task_id, after_event_id=boundary,
+                   include_descendants=True, **target)
 
 
 def _inherit_existing_notify_descendants(

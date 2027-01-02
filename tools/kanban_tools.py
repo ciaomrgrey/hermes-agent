@@ -1055,12 +1055,19 @@ def _handle_create(args: dict, **kw) -> str:
         if project_id is None and workspace_kind is None and workspace_path is None:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
-        # A post-result subscriber must not skip an initial block or a worker
-        # stop committed before its registration. Capture the boundary before
-        # create (including idempotent refiles), not the latest event afterward.
-        notify_after_event_id = conn.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM task_events"
-        ).fetchone()[0]
+        # Policy resolves before opening the writer transaction. Only native
+        # create_task writes it, atomically with the task and its initial events.
+        from hermes_cli.plugins import get_plugin_manager
+        from uuid import uuid4
+        created_by = _persisted_identity()
+        subscriptions = get_plugin_manager().invoke_hook(
+            "kanban_create_subscription", created_by=created_by, board=args.get("board"),
+            tool_call_id=kw.get("tool_call_id") or uuid4().hex)
+        _check(not any(isinstance(value, dict) and value.get("action") == "block"
+                       for value in subscriptions), "Kanban subscription policy failed; task not created")
+        initial_sub = subscriptions[0] if subscriptions else None
+        _check(initial_sub is None or isinstance(initial_sub, dict),
+               "Kanban subscription policy must return a mapping or None")
         new_tid = kb.create_task(
             conn, title=str(title).strip(), body=args.get("body"), assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
@@ -1077,13 +1084,19 @@ def _handle_create(args: dict, **kw) -> str:
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
             completion_contract=args.get("completion_contract"),
             initial_status=str(args.get("initial_status") or "running"),
-            created_by=_persisted_identity(), session_id=session_id)
+            created_by=created_by, session_id=session_id, initial_notify_sub=initial_sub)
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
+        from hermes_cli.kanban_db_notify import list_notify_subs
+        subscribed = bool(initial_sub and any(
+            sub["notifier_profile"] == initial_sub.get("notifier_profile")
+            and sub["platform"] == initial_sub.get("platform")
+            and sub["chat_id"] == initial_sub.get("chat_id")
+            and (sub["thread_id"] or "") == (initial_sub.get("thread_id") or "")
+            for sub in list_notify_subs(conn, new_tid)))
         return _ok(task_id=new_tid, **landed, **gate,
-                   notify_after_event_id=notify_after_event_id,
-                   subscribed=_maybe_auto_subscribe(conn, new_tid))
+                   subscribed=subscribed or _maybe_auto_subscribe(conn, new_tid))
 
 
 def _resolve_notify_target() -> Optional[dict[str, Any]]:

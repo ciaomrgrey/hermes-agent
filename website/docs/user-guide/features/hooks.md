@@ -483,6 +483,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `pre_approval_request` | Observer | Before prompted or smart approval; return ignored. | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id` | Command may contain secrets; smart observer preparation force-redacts, but surfaces do not all have identical redaction. |
 | `post_approval_response` | Observer | After a decision, timeout, or gateway notification failure; return ignored. | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id`, `choice`; smart path may add `decided_by` | Same command sensitivity plus decision metadata. |
 | `on_room_member_activity` | Observer | While a hosted Group Chat member turn runs on the Bot Mode gateway, once per runtime event the member session emits (tool start/complete, approval request, message/reasoning deltas, errors); queued per consumer off the token path; return ignored. | `room_id`, `thread_id`, `member_id`, `turn_id`, `task_id`, `execution_generation`, `kind`, `seq`, `payload` | `payload` is the client-safe session event body: tool args and results, redacted approval commands, streamed member text. |
+| `kanban_create_subscription` | Policy | Before model-tool task creation, outside the DB transaction. Return `None` or native subscription kwargs; first non-None result wins. Exceptions/timeouts block filing. | `created_by`, `board`, `tool_call_id` | Profile and board identity; resolver may read the current session routing context. |
 | `kanban_task_claimed` | Observer | After claim commit, in dispatcher process before worker spawn; return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id` | Board/task/profile/assignee identifiers. |
 | `kanban_task_completed` | Observer | After completion and cleanup, usually in worker process; return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `summary` | Summary may contain project/user content. |
 | `kanban_task_blocked` | Observer | After a blocked transition; the dependency-wait path fires before its transaction exits. Return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `reason` | Reason may contain project/user content. |
@@ -1712,6 +1713,28 @@ Auxiliary LLM calls — session titling, context compression, MoA advisors and t
 ### `on_skill_lifecycle`
 
 Fires after an authoritative skill-usage state change. It is observer-only and exposes the local `skill_name`, provenance, correlation IDs, usage count, and reuse flags.
+
+### `kanban_create_subscription`
+
+A pure policy resolver called by the `kanban_create` model tool under the filing
+profile/session scope, before native creation opens a write transaction. It
+receives `created_by`, `board`, and a call-local `tool_call_id`. Return `None` to
+abstain, or a mapping with `platform`, `chat_id`, `notifier_profile`, and optional
+`thread_id`, `user_id`, `user_id_alt`, `chat_type`, `delivery_mode`, and scalar
+`delivery_metadata` (the native notification subscription fields). First non-None
+result wins; any block directive, exception or timeout refuses filing. Callbacks
+must only resolve data, not write the board or perform delivery.
+
+The native DB commits the selected subscription with the new task before initial
+events. Workers therefore see either neither row, or both. Existing subscriptions
+are not overwritten, and a subscription whose `notifier_profile` does not match
+the task's stored creator is not installed. Idempotent refiles with no subscription
+start at the current journal boundary, including missing descendant rows, rather
+than replaying old events. The tool's `subscribed` result reports whether its
+matching destination exists. No model-tool parameter exposes this trusted policy.
+CLI/database callers are unchanged unless they explicitly pass the optional
+`create_task(initial_notify_sub=...)` native API argument. Ordinary auto-subscribe
+configuration remains independent; this hook changes no global defaults.
 
 ### Kanban lifecycle observers
 
