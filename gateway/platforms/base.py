@@ -4164,7 +4164,9 @@ class BasePlatformAdapter(ABC):
             from gateway.dead_targets import classify_dead_error
             from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed
             if getattr(result, "success", False):
-                await asyncio.to_thread(mark_delivered, obligation_id)
+                from gateway.delivery_receipts import telegram_send_receipt
+                await asyncio.to_thread(
+                    mark_delivered, obligation_id, platform_message_id=telegram_send_receipt(result))
                 return
             error = str(getattr(result, "error", "") or "")
             await asyncio.to_thread(mark_failed, obligation_id, error)

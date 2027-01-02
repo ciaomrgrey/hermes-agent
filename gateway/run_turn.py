@@ -3721,6 +3721,9 @@ class GatewayTurnMixin:
         _already_streamed = self._run_agent_stream_confirmed_final_delivery(
             _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")),
         )
+        if _already_streamed:
+            from gateway.delivery_receipts import record_stream_receipt
+            await record_stream_receipt(turn_ctx, first_response)
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         if self._is_intentional_silence(_delivery_result, first_response):
             if is_machinery_display_kind(turn_ctx.persist_user_display_kind):
@@ -4090,6 +4093,10 @@ class GatewayTurnMixin:
                 "possible duplicate send (see wecom ack-timeout RCA).",
                 _sk, _streamed, _previewed, _content_delivered, _transformed, len(_final),
             )
+
+        if response.get("already_sent"):
+            from gateway.delivery_receipts import record_stream_receipt
+            await record_stream_receipt(turn_ctx, response["final_response"])
 
     def _run_agent_schedule_bubble_cleanup(self, response: Any, _cleanup_adapter: Any, turn_ctx: TurnContext) -> None:
         """Schedule deletion of tracked temporary progress bubbles after the final response lands.
